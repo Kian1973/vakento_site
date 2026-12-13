@@ -31,6 +31,9 @@ function summaryCards(a = {}) {
   const s = a.summary || {};
   const cards = [
     ["Contacten", s.contacts ?? s.contacten ?? 0],
+    ["Auditfiles", s.auditfiles ?? 0],
+    ["Boekingen", s.transactions ?? 0],
+    ["Boekingsregels", s.transactionLines ?? 0],
     ["Facturen", s.invoices ?? s.facturen ?? 0],
     ["Uitgaven", s.expenses ?? s.uitgaven ?? 0],
     ["Uren", s.hours ?? s.uren ?? 0],
@@ -99,7 +102,7 @@ export function viewRompslomp() {
       <div>
         <p class="kicker">Overstappen</p>
         <h1>Overstappen van Rompslomp</h1>
-        <p class="muted">Neem je contacten, facturen, uitgaven, uren, artikelen en administratie mee naar Vakento.</p>
+        <p class="muted">Importeer contacten en open historische boekingen uit een Rompslomp-auditfile.</p>
       </div>
     </div>
 
@@ -108,11 +111,11 @@ export function viewRompslomp() {
         <div>
           <p class="kicker">Stap 1</p>
           <h2>Voeg je Rompslomp-exports toe</h2>
-          <p class="muted">Je kunt meerdere bestanden tegelijk kiezen. Ondersteund: CSV, XLS, XLSX, XML, ZIP en PDF.</p>
+          <p class="muted">Je kunt meerdere bestanden tegelijk kiezen. Ondersteund: CSV, XLS, XLSX, XAF, XML, ZIP en PDF.</p>
         </div>
         <label class="btn" style="cursor:pointer">
           Bestanden kiezen
-          <input type="file" data-rompslomp-files multiple accept=".csv,.xls,.xlsx,.xml,.zip,.pdf,text/csv,application/xml,application/pdf" hidden>
+          <input type="file" data-rompslomp-files multiple accept=".csv,.xls,.xlsx,.xaf,.xml,.zip,.pdf,text/csv,application/xml,application/pdf" hidden>
         </label>
       </div>
 
@@ -139,6 +142,7 @@ export function viewRompslomp() {
       </div>
     </section>
 
+    <p><a href="#/auditfiles">Opgeslagen Rompslomp-auditfiles bekijken</a></p>
     <div data-rompslomp-analysis-host>${analysisHtml()}</div>
   `;
 }
@@ -174,20 +178,39 @@ async function mergeImportedData(data, imported = {}) {
     data.klanten.map((c) => [String(c.name || "").trim().toLowerCase(), c])
   );
 
-  for (const raw of imported.contacts || []) {
-    const key = String(raw.name || "").trim().toLowerCase();
-    if (!key || contactByName.has(key)) continue;
-    try {
-      const payload = { ...raw };
-      delete payload.id;
-      delete payload.bron;
-      const out = await api("/api/contacts", payload, "POST");
-      const saved = out.contact || out;
-      data.klanten.push(saved);
-      contactByName.set(key, saved);
-    } catch (_) {
-      data.klanten.push(raw);
-      contactByName.set(key, raw);
+  const counts = { added: 0, existing: 0 };
+  const clean = (value) => String(value ?? "").trim().toLowerCase();
+  const numberOf = (contact) => clean(contact.klantnr || contact.customer_number);
+  const identity = (contact) => clean(contact.name) + "|" + clean(contact.email);
+  const incoming = imported.contacts || [];
+  if (incoming.length) {
+    const response = await api("/api/contacts", null, "GET");
+    const remote = response.contacts || response.contacten;
+    if (!Array.isArray(remote)) throw new Error("Vakento kon bestaande contacten niet controleren.");
+    const byNumber = new Map(remote.filter(numberOf).map((contact) => [numberOf(contact), contact]));
+    const unnumbered = new Map(remote.filter((contact) => !numberOf(contact)).map((contact) => [identity(contact), contact]));
+    const byId = new Map(data.klanten.map((contact, index) => [String(contact.id), index]));
+    for (const raw of incoming) {
+      let saved = numberOf(raw) ? byNumber.get(numberOf(raw)) : unnumbered.get(identity(raw));
+      if (saved) {
+        counts.existing++;
+      } else {
+        const { id, bron, ...payload } = raw;
+        const out = await api("/api/contacts", payload, "POST");
+        saved = out.contact;
+        if (!saved?.id) throw new Error("Vakento heeft de opslag van een contact niet bevestigd.");
+        if (numberOf(raw)) byNumber.set(numberOf(raw), saved);
+        else unnumbered.set(identity(raw), saved);
+        counts.added++;
+      }
+      const cachedIndex = byId.get(String(saved.id));
+      if (cachedIndex === undefined) {
+        byId.set(String(saved.id), data.klanten.length);
+        data.klanten.push(saved);
+      } else {
+        data.klanten[cachedIndex] = { ...data.klanten[cachedIndex], ...saved };
+      }
+      contactByName.set(clean(saved.name || raw.name), saved);
     }
   }
 
@@ -264,14 +287,25 @@ async function mergeImportedData(data, imported = {}) {
     data.uren.push({ ...u, person:personId, klus:klusId });
     hourKeys.add(hKey);
   }
+  return counts;
 }
 
 export function bindRompslomp(root, { data, persist, toast }) {
   const input = root.querySelector("[data-rompslomp-files]");
+  if (!input) return;
   const list = root.querySelector("[data-rompslomp-file-list]");
   const analyse = root.querySelector("[data-rompslomp-analyse]");
   const status = root.querySelector("[data-rompslomp-status]");
   const host = root.querySelector("[data-rompslomp-analysis-host]");
+
+  const setBusy = (busy) => {
+    state.busy = busy;
+    input.disabled = busy;
+    if (analyse) analyse.disabled = busy || !state.files.length;
+    root.querySelectorAll("[data-rompslomp-remove], [data-rompslomp-reset]").forEach((button) => {
+      button.disabled = busy;
+    });
+  };
 
   const rerenderFiles = () => {
     if (list) list.innerHTML = fileRows();
@@ -298,7 +332,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
 
     importBtn?.addEventListener("click", async () => {
       if (!state.analysis || !confirmBox?.checked || state.busy) return;
-      state.busy = true;
+      setBusy(true);
       importBtn.disabled = true;
       const result = root.querySelector("[data-rompslomp-result]");
       if (result) {
@@ -311,23 +345,28 @@ export function bindRompslomp(root, { data, persist, toast }) {
           archiveOriginals: true,
           overwriteExisting: false,
         });
-        await mergeImportedData(data, out.data || {});
+        const counts = await mergeImportedData(data, out.data || {});
+        await persist();
+        state.files = [];
+        state.analysis = null;
+        state.batch = "";
         if (result) {
           const c = out.summary || {};
           result.textContent = "Import voltooid: " +
-            [c.contacts ? c.contacts + " contacten" : "", c.invoices ? c.invoices + " facturen" : "", c.expenses ? c.expenses + " uitgaven" : "", c.hours ? c.hours + " urenregels" : "", c.products ? c.products + " artikelen" : ""].filter(Boolean).join(", ") + ".";
+            [c.contacts ? counts.added + " contacten toegevoegd, " + counts.existing + " al aanwezig" : "", c.auditfiles ? c.auditfiles + " auditfile(s) beschikbaar in het historische journaal" : "", c.invoices ? c.invoices + " facturen" : "", c.expenses ? c.expenses + " uitgaven" : "", c.hours ? c.hours + " urenregels" : "", c.products ? c.products + " artikelen" : ""].filter(Boolean).join(", ") + ".";
           result.classList.remove("warn");
           result.classList.add("ok");
         }
         toast("Rompslomp-import voltooid");
-        try { await persist?.(); } catch (_) {}
+        rerenderFiles();
       } catch (err) {
         if (result) {
           result.textContent = err.message || "Importeren is niet gelukt.";
           result.classList.add("warn");
         }
       } finally {
-        state.busy = false;
+        setBusy(false);
+        importBtn.disabled = !state.analysis || !confirmBox.checked;
       }
     });
   };
@@ -358,8 +397,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
 
   analyse?.addEventListener("click", async () => {
     if (!state.files.length || state.busy) return;
-    state.busy = true;
-    analyse.disabled = true;
+    setBusy(true);
     const batch = batchId();
     if (status) status.textContent = "Bestanden veilig naar de VPS sturen…";
     try {
@@ -376,8 +414,10 @@ export function bindRompslomp(root, { data, persist, toast }) {
       if (status) status.textContent = err.message || "De Rompslomp-importservice op de VPS is nog niet bereikbaar.";
       toast("Importservice niet bereikbaar");
     } finally {
-      state.busy = false;
-      analyse.disabled = !state.files.length;
+      setBusy(false);
+      const confirmBox = root.querySelector("[data-rompslomp-confirm]");
+      const importBtn = root.querySelector("[data-rompslomp-import]");
+      if (importBtn) importBtn.disabled = !confirmBox?.checked;
     }
   });
 
@@ -385,4 +425,71 @@ export function bindRompslomp(root, { data, persist, toast }) {
   bindAnalysis();
 
   api("/api/import/rompslomp/status", null, "GET").catch(() => null);
+}
+
+export function viewAuditfiles() {
+  return `
+    <div class="row"><div>
+      <h1>Rompslomp-journaal</h1>
+      <p class="muted">Historische boekingen en beginbalansen uit auditfiles. De cijfers van Vakento worden afzonderlijk berekend.</p>
+    </div><a class="btn" href="#/rompslomp">Auditfile importeren</a></div>
+    <div data-auditfiles aria-live="polite">Auditfiles laden…</div>
+  `;
+}
+
+function auditfileTable(lines, accounts) {
+  if (!lines.length) return "<p>Geen boekingsregels.</p>";
+  return `<div style="overflow:auto"><table class="table">
+    <thead><tr><th>Rekening</th><th>Document</th><th>Omschrijving</th><th>Debet</th><th>Credit</th></tr></thead>
+    <tbody>${lines.map((line) => `<tr>
+      <td>${esc([line.account, accounts.get(line.account)].filter(Boolean).join(" · "))}</td>
+      <td>${esc(line.document)}</td><td>${esc(line.description)}</td>
+      <td class="money">${line.direction === "D" ? esc(line.amount) : ""}</td>
+      <td class="money">${line.direction === "C" ? esc(line.amount) : ""}</td>
+    </tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+function auditfileView(file) {
+  const accounts = new Map(file.accounts.map(({code, name}) => [code, name]));
+  return `
+    <p><a href="#/auditfiles">Alle auditfiles</a></p>
+    <section class="card">
+      <h2>${esc(file.company)} · ${esc(file.year)}</h2>
+      <p>${esc(file.start)} t/m ${esc(file.end)} · ${esc(file.currency)}</p>
+      <details><summary>Beginbalans · ${file.opening.length} regels</summary>
+        ${auditfileTable(file.opening, accounts)}
+      </details>
+    </section>
+    ${file.journals.map((journal) => `<section class="card">
+      <h2>${esc(journal.name || journal.code)}</h2>
+      ${journal.transactions.map((transaction) => `<details>
+        <summary>${esc(transaction.date)} · ${esc(transaction.number)} · ${esc(transaction.description)} (${transaction.lines.length})</summary>
+        ${auditfileTable(transaction.lines, accounts)}
+      </details>`).join("")}
+    </section>`).join("")}
+  `;
+}
+
+export async function bindAuditfiles(root) {
+  const target = root.querySelector("[data-auditfiles]");
+  if (!target) return;
+  const id = new URLSearchParams(location.hash.split("?")[1]).get("id");
+  try {
+    const route = "/api/import/rompslomp/auditfiles";
+    if (id) {
+      const { auditfile } = await api(route + "?" + new URLSearchParams({ id }), null, "GET");
+      target.innerHTML = auditfileView(auditfile);
+      return;
+    }
+    const { auditfiles } = await api(route, null, "GET");
+    target.innerHTML = auditfiles.length ? auditfiles.map((file) => `
+      <article class="card">
+        <h2><a href="#/auditfiles?id=${encodeURIComponent(file.id)}">${esc(file.company)} · ${esc(file.year)}</a></h2>
+        <p>${esc(file.start)} t/m ${esc(file.end)} · ${file.transactions} boekingen · ${file.transactionLines} boekingsregels</p>
+      </article>
+    `).join("") : "<p>Er zijn nog geen auditfiles geïmporteerd.</p>";
+  } catch (error) {
+    target.textContent = error.message || "De auditfiles konden niet worden geladen.";
+  }
 }

@@ -185,6 +185,8 @@ export function viewBoekhoudingPlus(data) {
     </div>
   </div>
 
+  <p><a href="#/auditfiles">Historisch Rompslomp-journaal</a></p>
+
   <form class="card stack" data-bp-year style="margin-bottom:16px">
     <label>Boekjaar<select name="year">${yearOptions}</select></label>
   </form>

@@ -25,6 +25,16 @@ install -d -m 700 -o www-data -g www-data /var/lib/vakento/imports
 
 Als de Vakento service onder een andere Linux-gebruiker draait, gebruik die gebruiker in plaats van `www-data`.
 
+## Installatievereisten
+
+Installeer de vergrendelde XML-afhankelijkheid in de map met de backendmodule:
+
+```bash
+npm --prefix /var/www/vakento.nl/web/backend ci --omit=dev
+```
+
+Gebruik het lokale pad van de uitgecheckte `backend`-map. De importpagina staat in de Werkplaats onder **Meer → Rompslomp importeren**. Geïmporteerde XAF-bestanden zijn te bekijken onder **Boekhouding Plus → Historisch Rompslomp-journaal**. De journaalgegevens blijven gescheiden van de actuele totalen en de originele bestanden blijven in het importarchief.
+
 ## Excel ondersteuning
 
 Voor Rompslomp XLS/XLSX exports:
@@ -34,11 +44,12 @@ cd /var/www/vakento.nl/server
 npm install xlsx
 ```
 
-De CSV- en XML-import werkt zonder extra npm-pakket.
+De CSV-import heeft geen extra afhankelijkheid. XML- en XAF-bestanden worden gecontroleerd met de hierboven geïnstalleerde XML-parser.
 
 ## Routes
 
 - `GET /api/import/rompslomp/status`
+- `GET /api/import/rompslomp/auditfiles` en `GET /api/import/rompslomp/auditfiles?id=…`
 - `POST /api/import/rompslomp/upload?batch=...&naam=...`
 - `POST /api/import/rompslomp/analyse`
 - `POST /api/import/rompslomp/import`
@@ -47,7 +58,7 @@ De CSV- en XML-import werkt zonder extra npm-pakket.
 
 - maximaal 50 MB per bestand
 - maximaal 250 MB per batch
-- alleen CSV, XLS, XLSX, XML, ZIP en PDF
+- alleen CSV, XLS, XLSX, XAF, XML, ZIP en PDF
 - bestanden per ingelogde Vakento-gebruiker gescheiden
 - geen user_id uit de browser
 - bestaande Vakento-records worden niet blind overschreven

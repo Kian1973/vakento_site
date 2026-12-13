@@ -1,0 +1,7 @@
+{
+  "name": "vakento-rompslomp-import",
+  "private": true,
+  "dependencies": {
+    "saxes": "6.0.0"
+  }
+}

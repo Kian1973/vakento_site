@@ -40,7 +40,8 @@ import { api } from "./api.js";
 import { viewCloud, mountCloud } from "./cloud.js?v=gallery1";
 import { viewSlim, bindSlim } from "./slim.js?v=1";
 import { viewContacten, bindContacten } from "./contacten.js?v=google1";
-import { viewBoekhoudingPlus, bindBoekhoudingPlus } from "./boekhouding-plus.js?v=1";
+import { viewBoekhoudingPlus, bindBoekhoudingPlus } from "./boekhouding-plus.js?v=rompslomp1";
+import { viewRompslomp, bindRompslomp, viewAuditfiles, bindAuditfiles } from "./rompslomp.js?v=1";
 import { viewBoekhouder, bindBoekhouder } from "./boekhouder.js?v=1";
 import { viewCalculatie, bindCalculatie } from "./calculatie.js?v=1";
 import { viewBelastingcontrole, bindBelastingcontrole } from "./belastingcontrole.js?v=1";
@@ -56,6 +57,8 @@ const routes = {
   "#/bord": viewBord,
   "#/klussen": viewKlussen,
   "#/contacten": () => viewContacten(data),
+  "#/rompslomp": viewRompslomp,
+  "#/auditfiles": viewAuditfiles,
   "#/papier": () => viewPapier("offerte"),
   "#/offertes": () => viewPapier("offerte"),
   "#/facturen": () => viewPapier("factuur"),
@@ -364,6 +367,7 @@ function viewMeer() {
     <div class="simple-more-grid">
       <a class="simple-more-link" href="#/bord"><strong>Planning</strong><span>Plan klussen en medewerkers.</span></a>
       <a class="simple-more-link" href="#/contacten"><strong>Contacten</strong><span>Klanten en leveranciers.</span></a>
+      <a class="simple-more-link" href="#/rompslomp"><strong>Rompslomp importeren</strong><span>Contacten en auditfiles toevoegen.</span></a>
       <a class="simple-more-link" href="#/inkoop"><strong>Inkoop</strong><span>Leveranciers en inkopen.</span></a>
       <a class="simple-more-link" href="#/stam"><strong>Artikelen & prijzen</strong><span>Vaste diensten en materialen.</span></a>
       <a class="simple-more-link" href="#/calculatie"><strong>Calculatie</strong><span>Uren, materiaal, overhead, winst en btw doorrekenen.</span></a>
@@ -2355,6 +2359,8 @@ function bind(root) {
   bindKantoor(root, { data, persist, toast });
   bindSlim(root, { data, persist, toast });
   bindContacten(root, { data, toast });
+  bindRompslomp(root, { data, persist: () => save(data), toast });
+  bindAuditfiles(root);
   bindBoekhoudingPlus(root, { data, persist, toast });
   bindBoekhouder(root, { data, persist, toast });
   bindCalculatie(root, { data, persist, toast });

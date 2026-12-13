@@ -12,11 +12,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { readAuditfile } from "./xaf.mjs";
 
 const BASE = process.env.VAKENTO_IMPORT_DIR || "/var/lib/vakento/imports";
 const MAX_FILE = Number(process.env.VAKENTO_IMPORT_MAX_FILE || 50 * 1024 * 1024);
 const MAX_BATCH = Number(process.env.VAKENTO_IMPORT_MAX_BATCH || 250 * 1024 * 1024);
-const ALLOWED_EXT = new Set([".csv", ".xls", ".xlsx", ".xml", ".zip", ".pdf"]);
+const ALLOWED_EXT = new Set([".csv", ".xls", ".xlsx", ".xml", ".xaf", ".zip", ".pdf"]);
 
 function send(res, status, body) {
   res.writeHead(status, {
@@ -161,15 +162,21 @@ function classify(headers, filename = "") {
 }
 
 function normalizeContact(row, index) {
-  const name = value(row, "naam", "bedrijfsnaam", "bedrijf", "relatie", "contact");
+  const company = value(row, "bedrijfsnaam", "bedrijf");
+  const name = value(row, "naam", "bedrijfsnaam", "bedrijf", "relatie", "contact", "contactpersoon");
+  const email = value(row, "email", "e-mail", "contactpersoon e-mail");
+  const originalType = value(row, "soort", "contacttype", "type").toLowerCase();
+  const isSupplier = originalType.includes("lever") || /^(ja|yes|true|1|x)$/i.test(value(row, "is leverancier"));
+  const notes = ["vrij veld 1", "vrij veld 2", "vrij veld 3", "andere contactpersonen"]
+    .flatMap((key) => value(row, key) ? [key + ": " + value(row, key)] : []);
   if (!name) return null;
   return {
-    id: "romp-c-" + crypto.createHash("sha1").update(name + "|" + value(row,"email","e-mail") + "|" + index).digest("hex").slice(0,12),
-    entityType: value(row,"type")?.toLowerCase().includes("particul") ? "particulier" : "bedrijf",
-    type: value(row,"soort","contacttype","type").toLowerCase().includes("lever") ? "leverancier" : "klant",
+    id: "romp-c-" + crypto.createHash("sha1").update(name + "|" + email + "|" + index).digest("hex").slice(0,12),
+    entityType: originalType.includes("particul") || (!company && Object.hasOwn(row, "bedrijfsnaam")) ? "particulier" : "bedrijf",
+    type: isSupplier ? "leverancier" : "klant",
     name,
     contact: value(row,"contactpersoon","contact_person"),
-    email: value(row,"email","e-mail"),
+    email,
     factuurEmail: value(row,"factuur_email","factuuremail"),
     tel: value(row,"telefoon","telefoonnummer","tel","mobiel"),
     adres: value(row,"adres","straat","straat_huisnummer"),
@@ -181,7 +188,7 @@ function normalizeContact(row, index) {
     oin: value(row,"oin"),
     klantnr: value(row,"klantnummer","relatienummer","nummer"),
     betaaltermijn: Number(value(row,"betaaltermijn","betalingstermijn") || 30),
-    notitie: value(row,"notitie","opmerking"),
+    notitie: [value(row,"notitie","opmerking"), ...notes].filter(Boolean).join(" | "),
     bron: "rompslomp",
   };
 }
@@ -298,7 +305,7 @@ async function rowsFromFile(file) {
 
 async function collectData(dir) {
   const files = await listBatch(dir);
-  const data = { contacts: [], invoices: [], expenses: [], hours: [], products: [], documents: [] };
+  const data = { contacts: [], invoices: [], expenses: [], hours: [], products: [], documents: [], auditfiles: [] };
   const warnings = [];
   for (const file of files) {
     if (file.ext === ".pdf") { data.documents.push({ name:file.name, bytes:file.bytes, type:"pdf" }); continue; }
@@ -306,6 +313,19 @@ async function collectData(dir) {
       data.documents.push({ name:file.name, bytes:file.bytes, type:"zip" });
       warnings.push(file.name + ": ZIP wordt als origineel archief bewaard; losse bestanden in ZIP worden in deze eerste versie niet automatisch uitgepakt.");
       continue;
+    }
+    if (file.ext === ".xaf" || file.ext === ".xml") {
+      try {
+        const auditfiles = readAuditfile(await fs.readFile(file.full), file.name);
+        if (auditfiles) {
+          data.auditfiles.push(...auditfiles);
+          continue;
+        }
+        if (file.ext === ".xaf") throw new Error("Dit bestand is geen XAF-auditfile.");
+      } catch (error) {
+        warnings.push(file.name + ": " + error.message);
+        continue;
+      }
     }
     const rows = await rowsFromFile(file);
     if (!rows.length) {
@@ -349,6 +369,9 @@ async function analyse(dir) {
   const de = dedupe(data.expenses, x => [x.dag,x.leverancier,x.bedragInclBtw].join("|").toLowerCase());
   const dh = dedupe(data.hours, x => [x.day,x.uren,x.klantNaam,x.klusNaam,x.note].join("|").toLowerCase());
   const dp = dedupe(data.products, x => x.naam.toLowerCase());
+  const da = dedupe(data.auditfiles, (auditfile) => auditfile.id);
+  const journals = da.items.flatMap((auditfile) => auditfile.journals);
+  const transactions = journals.flatMap((journal) => journal.transactions);
   return {
     summary: {
       contacts: dc.items.length,
@@ -358,6 +381,9 @@ async function analyse(dir) {
       products: dp.items.length,
       documents: data.documents.length,
       files: files.length,
+      auditfiles: da.items.length,
+      transactions: transactions.length,
+      transactionLines: transactions.reduce((count, item) => count + item.lines.length, 0),
     },
     duplicates: {
       contacts: dc.duplicates,
@@ -365,6 +391,7 @@ async function analyse(dir) {
       expenses: de.duplicates,
       hours: dh.duplicates,
       products: dp.duplicates,
+      auditfiles: da.duplicates,
     },
     warnings,
     normalized: {
@@ -374,6 +401,7 @@ async function analyse(dir) {
       hours: dh.items,
       products: dp.items,
       documents: data.documents,
+      auditfiles: da.items,
     },
   };
 }
@@ -383,6 +411,48 @@ async function archiveOriginals(dir) {
   await fs.mkdir(archive, { recursive: true, mode: 0o700 });
   const files = await listBatch(dir);
   for (const f of files) await fs.copyFile(f.full, path.join(archive, f.name));
+}
+
+function auditfileSummary(auditfile) {
+  const { id, filename, year, company, start, end, currency, journals, opening } = auditfile;
+  const transactions = journals.flatMap((journal) => journal.transactions);
+  return {
+    id, filename, year, company, start, end, currency,
+    transactions: transactions.length,
+    transactionLines: transactions.reduce((count, item) => count + item.lines.length, 0),
+    openingLines: opening.length,
+  };
+}
+
+function auditfileDirectory(userId) {
+  return path.join(BASE, userId, ".auditfiles");
+}
+
+async function saveAuditfile(userId, auditfile) {
+  const dir = auditfileDirectory(userId);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const temp = path.join(dir, "." + crypto.randomUUID());
+  try {
+    await fs.writeFile(temp, JSON.stringify(auditfile), { flag: "wx", mode: 0o600 });
+    await fs.link(temp, path.join(dir, auditfile.id + ".json")).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  } finally {
+    await fs.rm(temp, { force: true });
+  }
+}
+
+async function listAuditfiles(userId) {
+  const dir = auditfileDirectory(userId);
+  const names = await fs.readdir(dir).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const result = [];
+  for (const name of names.filter((file) => /^[a-f0-9]{64}\.json$/.test(file))) {
+    result.push(auditfileSummary(JSON.parse(await fs.readFile(path.join(dir, name), "utf8"))));
+  }
+  return result.sort((left, right) => right.end.localeCompare(left.end));
 }
 
 export async function handleRompslompImport(req, res, ctx = {}) {
@@ -395,6 +465,23 @@ export async function handleRompslompImport(req, res, ctx = {}) {
   try {
     if (req.method === "GET" && url.pathname === "/api/import/rompslomp/status") {
       send(res, 200, { ok:true, service:"rompslomp-import", maxFileBytes:MAX_FILE, maxBatchBytes:MAX_BATCH });
+      return true;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/import/rompslomp/auditfiles") {
+      const id = url.searchParams.get("id");
+      if (id === null) {
+        send(res, 200, { auditfiles: await listAuditfiles(userId) });
+      } else if (!/^[a-f0-9]{64}$/.test(id)) {
+        send(res, 404, { error: "Auditfile niet gevonden." });
+      } else {
+        const stored = await fs.readFile(path.join(auditfileDirectory(userId), id + ".json"), "utf8").catch((error) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (stored === null) send(res, 404, { error: "Auditfile niet gevonden." });
+        else send(res, 200, { auditfile: JSON.parse(stored) });
+      }
       return true;
     }
 
@@ -423,7 +510,6 @@ export async function handleRompslompImport(req, res, ctx = {}) {
       if (!batch) { send(res, 400, { error:"Ongeldig importnummer." }); return true; }
       const dir = batchDir(userId, batch);
       const result = await analyse(dir);
-      await fs.writeFile(path.join(dir, ".analysis.json"), JSON.stringify(result), { mode:0o600 });
       send(res, 200, { batch, summary:result.summary, duplicates:result.duplicates, warnings:result.warnings });
       return true;
     }
@@ -435,11 +521,15 @@ export async function handleRompslompImport(req, res, ctx = {}) {
         send(res, 400, { error:"Veilige import vereist overwriteExisting=false." }); return true;
       }
       const dir = batchDir(userId, batch);
-      let result;
-      try { result = JSON.parse(await fs.readFile(path.join(dir, ".analysis.json"), "utf8")); }
-      catch { result = await analyse(dir); }
+      const result = await analyse(dir);
+      if (!result.summary.files) {
+        send(res, 400, { error: "Deze import bevat geen bestanden." });
+        return true;
+      }
 
-      if (body.archiveOriginals !== false) await archiveOriginals(dir);
+      if (body.archiveOriginals !== false || result.normalized.auditfiles.length) await archiveOriginals(dir);
+      for (const auditfile of result.normalized.auditfiles) await saveAuditfile(userId, auditfile);
+      const { auditfiles, ...records } = result.normalized;
 
       const audit = {
         importedAt:new Date().toISOString(),
@@ -455,7 +545,8 @@ export async function handleRompslompImport(req, res, ctx = {}) {
         batch,
         message:"Analyse voltooid. De gegevens zijn veilig klaargezet om in Vakento samen te voegen.",
         summary:result.summary,
-        data:result.normalized,
+        data:records,
+        auditfiles:auditfiles.map(auditfileSummary),
       });
       return true;
     }

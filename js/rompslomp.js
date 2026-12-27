@@ -120,7 +120,7 @@ export function viewRompslomp() {
 
       <div class="card" style="margin-top:16px;padding:14px">
         <strong>Wat Vakento doet</strong>
-        <p class="muted" style="margin-top:6px">De bestanden worden eerst veilig op de VPS gezet en geanalyseerd. Pas na jouw controle wordt er geïmporteerd. Bestaande Vakento-data blijft staan.</p>
+        <p class="muted" style="margin-top:6px">De bestanden worden eerst op de VPS gezet en geanalyseerd. Na jouw controle wordt de administratie in deze browser aangevuld zonder bestaande records te overschrijven. Maak ook een back-up van je browseradministratie; automatische synchronisatie naar andere apparaten is niet beschikbaar.</p>
       </div>
 
       <div class="actions" style="margin-top:16px">
@@ -161,7 +161,9 @@ async function uploadFile(file, batch) {
 }
 
 
-async function mergeImportedData(data, imported = {}) {
+export function mergeImportedData(data, imported) {
+  const fields = ["contacts","invoices","expenses","hours","products"];
+  if (!imported || fields.some(k => !Array.isArray(imported[k]) || imported[k].some(x => !x || typeof x !== "object" || Array.isArray(x)))) throw new Error("Onvolledig importantwoord. Niets opgeslagen.");
   data.klanten ||= [];
   data.facturen ||= [];
   data.inkoop ||= [];
@@ -177,18 +179,11 @@ async function mergeImportedData(data, imported = {}) {
   for (const raw of imported.contacts || []) {
     const key = String(raw.name || "").trim().toLowerCase();
     if (!key || contactByName.has(key)) continue;
-    try {
-      const payload = { ...raw };
-      delete payload.id;
-      delete payload.bron;
-      const out = await api("/api/contacts", payload, "POST");
-      const saved = out.contact || out;
-      data.klanten.push(saved);
-      contactByName.set(key, saved);
-    } catch (_) {
-      data.klanten.push(raw);
-      contactByName.set(key, raw);
-    }
+    if (!raw.id) throw new Error("Een contact heeft geen ID. Niets opgeslagen.");
+    // Keep imported contacts local until workspace storage commits successfully.
+    // The existing contact screen labels unsynchronized local contacts.
+    data.klanten.push(raw);
+    contactByName.set(key, raw);
   }
 
   const ensureContact = (name) => {
@@ -266,8 +261,10 @@ async function mergeImportedData(data, imported = {}) {
   }
 }
 
-export function bindRompslomp(root, { data, persist, toast }) {
+export function bindRompslomp(root, { commitImport, toast }) {
   const input = root.querySelector("[data-rompslomp-files]");
+  if (!input) return;
+  const owner = sessionStorage.getItem("vakento.uid");
   const list = root.querySelector("[data-rompslomp-file-list]");
   const analyse = root.querySelector("[data-rompslomp-analyse]");
   const status = root.querySelector("[data-rompslomp-status]");
@@ -287,6 +284,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
     });
 
     root.querySelector("[data-rompslomp-reset]")?.addEventListener("click", () => {
+      if (state.busy) return;
       state.files = [];
       state.analysis = null;
       state.batch = "";
@@ -297,7 +295,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
     });
 
     importBtn?.addEventListener("click", async () => {
-      if (!state.analysis || !confirmBox?.checked || state.busy) return;
+      if (!state.analysis || !confirmBox?.checked || state.busy || !owner || sessionStorage.getItem("vakento.uid") !== owner) return;
       state.busy = true;
       importBtn.disabled = true;
       const result = root.querySelector("[data-rompslomp-result]");
@@ -311,16 +309,16 @@ export function bindRompslomp(root, { data, persist, toast }) {
           archiveOriginals: true,
           overwriteExisting: false,
         });
-        await mergeImportedData(data, out.data || {});
+        if (!out.ok || out.batch !== state.batch) throw new Error("Ongeldig importantwoord. Niets opgeslagen.");
+        const c = await commitImport(out.data, owner);
         if (result) {
-          const c = out.summary || {};
-          result.textContent = "Import voltooid: " +
-            [c.contacts ? c.contacts + " contacten" : "", c.invoices ? c.invoices + " facturen" : "", c.expenses ? c.expenses + " uitgaven" : "", c.hours ? c.hours + " urenregels" : "", c.products ? c.products + " artikelen" : ""].filter(Boolean).join(", ") + ".";
+          result.textContent = "Import opgeslagen in deze browser: " +
+            [c.contacts ? c.contacts + " contacten" : "", c.invoices ? c.invoices + " facturen" : "", c.expenses ? c.expenses + " uitgaven" : "", c.hours ? c.hours + " urenregels" : "", c.products ? c.products + " artikelen" : ""].filter(Boolean).join(", ") + ". De oorspronkelijke bestanden blijven op de VPS." ;
           result.classList.remove("warn");
           result.classList.add("ok");
         }
-        toast("Rompslomp-import voltooid");
-        try { await persist?.(); } catch (_) {}
+        toast("Rompslomp-import lokaal opgeslagen");
+        confirmBox.checked = false;
       } catch (err) {
         if (result) {
           result.textContent = err.message || "Importeren is niet gelukt.";
@@ -328,6 +326,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
         }
       } finally {
         state.busy = false;
+        importBtn.disabled = !confirmBox.checked;
       }
     });
   };
@@ -335,6 +334,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
   const bindRemove = () => {
     root.querySelectorAll("[data-rompslomp-remove]").forEach((btn) => {
       btn.onclick = () => {
+        if (state.busy) return;
         state.files.splice(Number(btn.dataset.rompslompRemove), 1);
         state.analysis = null;
         state.batch = "";
@@ -345,6 +345,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
   };
 
   input?.addEventListener("change", () => {
+    if (state.busy) { input.value = ""; return; }
     const incoming = [...(input.files || [])];
     input.value = "";
     for (const file of incoming) {
@@ -357,7 +358,7 @@ export function bindRompslomp(root, { data, persist, toast }) {
   });
 
   analyse?.addEventListener("click", async () => {
-    if (!state.files.length || state.busy) return;
+    if (!state.files.length || state.busy || !owner || sessionStorage.getItem("vakento.uid") !== owner) return;
     state.busy = true;
     analyse.disabled = true;
     const batch = batchId();

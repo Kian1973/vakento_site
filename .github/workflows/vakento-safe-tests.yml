@@ -39,7 +39,7 @@ jobs:
         run: npm install --ignore-scripts --no-audit --no-fund
 
       - name: Node regressietests zonder productiedata
-        run: node --test tests/repair-unit.test.mjs
+        run: node --test tests/*-unit.test.mjs
 
       - name: Playwright Chromium installeren
         run: npx playwright install --with-deps chromium

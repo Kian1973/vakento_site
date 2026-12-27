@@ -129,10 +129,46 @@ test('alle hoofdmodules openen zonder JavaScript-crash met testadministratie @ci
   for (const hash of ['', '/bord', '/klussen', '/contacten', '/offertes', '/facturen',
     '/uren','/ploeg','/spullen','/winst','/berichten','/brein','/inkoop','/stam',
     '/geld','/geld-overzicht','/meer','/boekhouding','/boekhouding-plus','/boekhouder',
-    '/calculatie','/belastingcontrole','/ritten','/taken','/cloud','/slim']) {
+    '/calculatie','/belastingcontrole','/ritten','/taken','/cloud','/slim','/rompslomp']) {
     await page.goto('/werk.html?repair-route='+encodeURIComponent(hash)+'#'+(hash||'/'));
     await expect(page.locator('#stage h1').first(), hash).toBeVisible();
     await expect(page.locator('#stage'), hash).not.toContainText('Vakento kon dit onderdeel niet laden');
   }
   expect(errors).toEqual([]);
+});
+
+test('Rompslomp kan lokaal importeren zonder bestaande facturen te wijzigen @ci', async ({page})=>{
+  const before=await seed(page);
+  let uploaded=0, analysed=0, imported=0;
+  let batch;
+  const data={contacts:[{id:'romp-c-new',name:'Importklant'}],invoices:[
+    {id:'duplicate',nr:'FAC-880',bedrag:999},
+    {id:'romp-f-new',nr:'FAC-881',klantNaam:'Importklant',bedrag:100,regels:[{tekst:'Test',bedrag:100,btw:0}],status:'open'}
+  ],expenses:[],hours:[],products:[],documents:[]};
+  const summary={contacts:1,invoices:2,expenses:0,hours:0,products:0,documents:0};
+  await page.route('**/api/import/rompslomp/**',async route=>{
+    const url=new URL(route.request().url()), name=url.pathname.split('/').pop();
+    if(name==='status')return route.fulfill({json:{ok:true}});
+    if(name==='upload'){uploaded++;batch=url.searchParams.get('batch');return route.fulfill({json:{ok:true,batch}});}
+    if(name==='analyse'){analysed++;return route.fulfill({json:{batch,summary,warnings:[],duplicates:{}}});}
+    if(name==='import'){imported++;return route.fulfill({json:{ok:true,batch,summary,data}});}
+    return route.fulfill({status:404,json:{error:'Onbekend'}});
+  });
+  const contactWrites=[];
+  page.on('request',req=>{if(new URL(req.url()).pathname==='/api/contacts'&&req.method()!=='GET')contactWrites.push(req.method());});
+  await page.goto('/werk.html#/meer');
+  await page.getByRole('link',{name:/Rompslomp importeren/}).click();
+  await expect(page.locator('#stage h1')).toContainText('Overstappen van Rompslomp');
+  await page.locator('[data-rompslomp-files]').setInputFiles({name:'facturen.csv',mimeType:'text/csv',buffer:Buffer.from('Factuurnummer;Bedrag\nFAC-881;100')});
+  await page.locator('[data-rompslomp-analyse]').click();
+  await expect(page.locator('[data-rompslomp-import]')).toBeDisabled();
+  await page.locator('[data-rompslomp-confirm]').check();
+  await page.locator('[data-rompslomp-import]').click();
+  await expect(page.locator('[data-rompslomp-result]')).toContainText('Import opgeslagen in deze browser');
+  const after=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),key);
+  expect(after.facturen[0]).toEqual(before.facturen[0]);
+  expect(after.facturen.map(f=>f.nr)).toEqual(['FAC-880','FAC-881']);
+  expect(after.klanten.map(c=>c.id)).toEqual(['local-1','local-2','romp-c-new']);
+  expect([uploaded,analysed,imported]).toEqual([1,1,1]);
+  expect(contactWrites).toEqual([]);
 });

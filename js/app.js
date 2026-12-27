@@ -36,7 +36,8 @@ import {
   htmlDoc,
   openPapier,
 } from "./papier.js?v=repair20261227";
-import { api } from "./api.js?v=repair20261227";
+import { api, me, hasWorkspaceAccess } from "./api.js?v=repair20261227";
+import { viewRompslomp, bindRompslomp, mergeImportedData } from "./rompslomp.js?v=repair20261227b";
 import { viewCloud, mountCloud } from "./cloud.js?v=gallery1";
 import { viewSlim, bindSlim } from "./slim.js?v=1";
 import { viewContacten, bindContacten } from "./contacten.js?v=repair20261227";
@@ -79,6 +80,7 @@ const routes = {
   "#/taken": () => viewTaken(data),
   "#/cloud": viewCloud,
   "#/slim": () => viewSlim(data),
+  "#/rompslomp": viewRompslomp,
 };
 
 function toast(msg) {
@@ -380,6 +382,7 @@ function viewMeer() {
       <a class="simple-more-link" href="#/slim"><strong>Slim werken</strong><span>Werkbon, meerwerk en AI-hulp.</span></a>
       <a class="simple-more-link" href="#/brein"><strong>AI-assistent</strong><span>Vraag Vakento om hulp.</span></a>
       <a class="simple-more-link" href="#/boekhouding-plus"><strong>Boekhouding Plus</strong><span>Balans, resultaat, activa, periodiek en bankmatching.</span></a>
+      <a class="simple-more-link" href="#/rompslomp"><strong>Rompslomp importeren</strong><span>Neem je bestaande administratie mee.</span></a>
       <a class="simple-more-link" href="#/boekhouder"><strong>Mijn boekhouder</strong><span>RGS, UBL en compleet exportpakket voor je boekhouder.</span></a>
       <a class="simple-more-link" href="/app.html#bon"><strong>Bon scannen</strong><span>Open direct de camera en sla de bon op.</span></a>
       <a class="simple-more-link" href="/app.html#werkfoto"><strong>Werkfoto maken</strong><span>Zet een foto rechtstreeks in de juiste klusmap.</span></a>
@@ -2372,6 +2375,19 @@ function bind(root) {
   bindBelastingcontrole(root, { data, persist, toast });
   bindRittenFotos(root, { data, persist, toast });
   bindBetalingsherinneringen(root, { data, toast });
+  bindRompslomp(root, { toast, commitImport: async (imported, owner) => {
+    const user = await me();
+    if (!owner || !hasWorkspaceAccess(user) || String(user.id ?? user.user_id ?? "") !== owner || sessionStorage.getItem("vakento.uid") !== owner) throw new Error("Je sessie is veranderd. Niets opgeslagen.");
+    if (!location.hash.startsWith("#/rompslomp")) throw new Error("Open de import opnieuw. Niets opgeslagen.");
+    const staged = load();
+    const fields = { contacts:"klanten", invoices:"facturen", expenses:"inkoop", hours:"uren", products:"artikelen" };
+    const before = Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,staged[v].length]));
+    mergeImportedData(staged, imported);
+    const counts = Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,staged[v].length-before[k]]));
+    save(staged);
+    data = staged;
+    return counts;
+  } });
   const cloudBox = root.querySelector("[data-cloud-app]");
   if (cloudBox) mountCloud(cloudBox);
 }

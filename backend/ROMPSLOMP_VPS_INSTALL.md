@@ -52,7 +52,10 @@ De CSV- en XML-import werkt zonder extra npm-pakket.
 - geen user_id uit de browser
 - bestaande Vakento-records worden niet blind overschreven
 - import gebruikt eerst analyse, daarna expliciete bevestiging
-- originele bestanden blijven in het batcharchief op de VPS staan
+- originele bestanden blijven in het batcharchief op de VPS staan, dubbele namen met andere inhoud worden geweigerd
+- een bevestiging is alleen geldig voor een actuele analyse
+- niet-eenduidige btw of incorrecte factuurtotalen worden gemeld en niet geïmporteerd; controleer de originele documenten en alle gegeven waarschuwingen
+- de frontend voegt na succesvolle opslag data lokaal in de browser samen; dit is geen centrale database-synchronisatie
 
 ## Opschonen
 

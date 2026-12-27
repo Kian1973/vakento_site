@@ -138,6 +138,8 @@ test('alle hoofdmodules openen zonder JavaScript-crash met testadministratie @ci
 });
 
 test('Rompslomp kan lokaal importeren zonder bestaande facturen te wijzigen @ci', async ({page})=>{
+  test.setTimeout(30000);
+  page.setDefaultTimeout(10000);
   const before=await seed(page);
   let uploaded=0, analysed=0, imported=0;
   let batch;
@@ -157,6 +159,8 @@ test('Rompslomp kan lokaal importeren zonder bestaande facturen te wijzigen @ci'
   const contactWrites=[];
   page.on('request',req=>{if(new URL(req.url()).pathname==='/api/contacts'&&req.method()!=='GET')contactWrites.push(req.method());});
   await page.goto('/werk.html#/meer');
+  await page.locator('#cookie-bar [data-cookie="needed"]').click();
+  await expect(page.locator('#cookie-bar')).toHaveCount(0);
   await page.getByRole('link',{name:/Rompslomp importeren/}).click();
   await expect(page.locator('#stage h1')).toContainText('Overstappen van Rompslomp');
   await page.locator('[data-rompslomp-files]').setInputFiles({name:'facturen.csv',mimeType:'text/csv',buffer:Buffer.from('Factuurnummer;Bedrag\nFAC-881;100')});

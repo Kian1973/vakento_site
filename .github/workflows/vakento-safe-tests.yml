@@ -41,6 +41,9 @@ jobs:
       - name: Node regressietests zonder productiedata
         run: node --test tests/*-unit.test.mjs
 
+      - name: Calculatorserver met tijdelijke database testen
+        run: python3 tests/quota-unit.test.py
+
       - name: Playwright Chromium installeren
         run: npx playwright install --with-deps chromium
 

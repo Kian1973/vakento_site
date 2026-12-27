@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseContactCsv, planContactImport, bindContacten } from '../js/contacten.js?v=repair20261227';
+import { parseContactCsv, planContactImport, bindContacten, nextContactNumber } from '../js/contacten.js?v=repair20261227';
 import { load, save, adoptSaved } from '../js/store.js?v=repair20261227';
 
 const csv = 'Klantnummer;Type;Naam;Notitie\r\n1001;klant;Voorbeeld A;"twee; regels\r\nmet ""tekst"""\r\n1002;klant;Voorbeeld A;Andere relatie';
@@ -35,17 +35,18 @@ function makeStorage() {
   const map=new Map();
   return {getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)};
 }
-async function harness({approve=true, failAfterCommit=false, wrongUser=false}={}) {
+async function harness({approve=true, failAfterCommit=false, wrongUser=false,initialRemote=[],initialLocal=[]}={}) {
   globalThis.sessionStorage=makeStorage();
   globalThis.localStorage=makeStorage();
   globalThis.window={};
   globalThis.confirm=()=>approve;
   sessionStorage.setItem('vakento.uid','test-owner');
   const data=load();
+  data.klanten.push(...initialLocal);
   data.facturen.push({id:'f',nr:'F123',bedrag:123});
   data.klussen.push({id:'k',titel:'Bewaren'});
   save(data);
-  const remote=[], calls=[];
+  const remote=[...initialRemote], calls=[];
   let fail=failAfterCommit;
   globalThis.fetch=async (path,options)=>{
     const u=new URL(path,'http://127.0.0.1');
@@ -141,4 +142,13 @@ test('CSV met ongeldige betaaltermijn wordt geweigerd; nul dagen blijft geldig',
   assert.throws(()=>planContactImport(parseContactCsv('Klantnummer;Naam;Betaaltermijn\n1;A;-2'),[]));
   const p=planContactImport(parseContactCsv('Klantnummer;Naam;Betaaltermijn\n1;A;0'),[]);
   assert.equal(p.additions[0].betaaltermijn,0);
+});
+
+test('gedeeltelijke serverreactie behoudt adres, telefoon en betaaltermijn',async()=>{
+  const h=await harness({initialLocal:[{id:'one',name:'Oud',adres:'Bewaren',tel:'123',land:'België',betaaltermijn:0,notitie:'Bewaren',klantnr:'1020'}],initialRemote:[{id:'one',name:'Nieuw'}]});
+  assert.deepEqual(load().klanten,[{id:'one',name:'Nieuw',adres:'Bewaren',tel:'123',land:'België',betaaltermijn:0,notitie:'Bewaren',klantnr:'1020'}]);
+});
+test('nieuw klantnummer ligt boven bestaande nummers, ook bij verwijderde rijen',()=>{
+  assert.equal(nextContactNumber([{klantnr:'1001'},{customer_number:'1044'},{id:'geen-nummer'}]),'1045');
+  assert.equal(nextContactNumber([]),'1001');
 });

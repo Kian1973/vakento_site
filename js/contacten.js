@@ -7,8 +7,20 @@ const esc = (s) => String(s ?? "")
   .replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;");
 
-function num(c, index) {
-  return String(c.klantnr || c.customerNumber || (1001 + index));
+function num(c) {
+  return String(c.klantnr || c.customerNumber || c.customer_number || "—");
+}
+
+export function nextContactNumber(contacts) {
+  const claimed = new Set(contacts.map(c => String(c.klantnr || c.customerNumber || c.customer_number || "").trim()));
+  let candidate = 1001;
+  for (const number of claimed) {
+    if (/^\d+$/.test(number) && Number.isSafeInteger(Number(number)) && Number(number) < Number.MAX_SAFE_INTEGER) {
+      candidate = Math.max(candidate, Number(number) + 1);
+    }
+  }
+  while (claimed.has(String(candidate))) candidate++;
+  return String(candidate);
 }
 
 function normalize(c = {}) {
@@ -165,7 +177,7 @@ function rowsHtml(contacts = []) {
     const c = normalize(ct);
     const search = [c.name,c.contact,c.email,c.factuurEmail,c.plaats,c.tel,c.klantnr,c.kvk,c.btw,c.type]
       .filter(Boolean).join(" ").toLowerCase();
-    const meta = [c.contact, "nr. " + num(c,index)].filter(Boolean).join(" · ");
+    const meta = [c.contact, "nr. " + num(c)].filter(Boolean).join(" · ");
     const reach = [
       c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "",
       c.tel ? `<a href="tel:${esc(c.tel)}">${esc(c.tel)}</a>` : ""
@@ -276,7 +288,7 @@ export function viewContacten(data) {
             <label>OIN<input name="oin" maxlength="50"></label>
             <label>Factuur e-mail<input name="factuurEmail" type="email" maxlength="190"></label>
             <label>Betaaltermijn
-              <select name="betaaltermijn"><option value="14">14 dagen</option><option value="30" selected>30 dagen</option><option value="60">60 dagen</option></select>
+              <input name="betaaltermijn" type="number" min="0" step="1" value="30" required>
             </label>
             <label class="wide">Notitie<textarea name="notitie" rows="3" maxlength="2000"></textarea></label>
           </div>
@@ -340,6 +352,23 @@ export function bindContacten(root, { data, toast }) {
       throw new Error("Ongeldig contactantwoord van de database.");
     }
     const contact = normalize(value);
+    // Een lijst- of schrijfantwoord kan slechts enkele velden bevatten.
+    // Vul ontbrekende velden niet met defaults: dat zou bestaande data wissen.
+    const fields = {
+      entityType:["entityType","entity_type"], type:["type","contactType","contact_type"],
+      contact:["contact","contactPerson","contact_person"], email:["email"],
+      factuurEmail:["factuurEmail","invoiceEmail","invoice_email"], tel:["tel","phone"],
+      adres:["adres","address"], postcode:["postcode","postalCode","postal_code"],
+      plaats:["plaats","city"], land:["land","country"], kvk:["kvk","kvkNumber","kvk_number"],
+      btw:["btw","vatNumber","vat_number"], oin:["oin"],
+      klantnr:["klantnr","customerNumber","customer_number"],
+      betaaltermijn:["betaaltermijn","paymentTermDays","payment_term_days"], notitie:["notitie","notes"]
+    };
+    for (const [field, aliases] of Object.entries(fields)) {
+      if (!aliases.some(alias => Object.hasOwn(value, alias) && value[alias] != null)) {
+        delete contact[field];
+      }
+    }
     if (!contact.id || !contact.name) throw new Error("Ongeldig contactantwoord van de database.");
     return contact;
   };
@@ -396,9 +425,9 @@ export function bindContacten(root, { data, toast }) {
     form.elements.btw.value = c?.btw || "";
     form.elements.tel.value = c?.tel || "";
     form.elements.oin.value = c?.oin || "";
-    form.elements.klantnr.value = c?.klantnr || String(1001 + (data.klanten || []).length);
+    form.elements.klantnr.value = c?.klantnr || (c ? "" : nextContactNumber(data.klanten || []));
     form.elements.factuurEmail.value = c?.factuurEmail || "";
-    form.elements.betaaltermijn.value = String(c?.betaaltermijn || 30);
+    form.elements.betaaltermijn.value = String(c?.betaaltermijn ?? 30);
     form.elements.notitie.value = c?.notitie || "";
     const entity = form.querySelector(`[name="entityType"][value="${c?.entityType || "bedrijf"}"]`);
     if (entity) entity.checked = true;
@@ -425,6 +454,7 @@ export function bindContacten(root, { data, toast }) {
     e.preventDefault();
     const payload = payloadFrom(form);
     if (!payload.name) return;
+    if (!Number.isInteger(payload.betaaltermijn) || payload.betaaltermijn < 0) return toast("Vul een geldige betaaltermijn in dagen in.");
     const id = String(form.elements.id.value || "");
     if (busy) return;
     if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) return toast("Sessie gewijzigd. Vernieuw de pagina.");
@@ -433,6 +463,10 @@ export function bindContacten(root, { data, toast }) {
     if (submit) submit.disabled = true;
     try {
       await assertOwner();
+      if (payload.klantnr && load().klanten.some(c =>
+        String(c.id) !== id &&
+        String(c.klantnr || c.customerNumber || c.customer_number || "").trim().toLowerCase() === payload.klantnr.trim().toLowerCase()
+      )) throw new Error("Dit klantnummer is al in gebruik. Kies een uniek klantnummer.");
       const localOnly = !!(id && remoteIds && !remoteIds.has(id));
       let saved;
       if (localOnly) {

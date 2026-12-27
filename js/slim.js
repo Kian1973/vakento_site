@@ -1,4 +1,4 @@
-import { euro, klant, klus, iso } from "./store.js?v=open1";
+import { euro, klant, klus, iso } from "./store.js?v=repair20261227";
 
 const esc = (v = "") => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const options = (data) => data.klussen.map((k) => `<option value="${k.id}">${esc(k.title)} · ${esc(klant(data, k.klant).name)}</option>`).join("");

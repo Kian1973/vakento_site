@@ -1,5 +1,5 @@
-import { api } from "./api.js";
-import { save } from "./store.js?v=open1";
+import { api } from "./api.js?v=repair20261227";
+import { load, save } from "./store.js?v=repair20261227";
 
 const esc = (s) => String(s ?? "")
   .replace(/&/g, "&amp;")
@@ -32,6 +32,51 @@ function normalize(c = {}) {
     betaaltermijn: Number(c.betaaltermijn || c.paymentTermDays || c.payment_term_days || 30),
     notitie: c.notitie || c.notes || "",
   };
+}
+
+// IDs zijn de enige veilige koppeling; nooit op naam of e-mail raden.
+export function mergeContacts(local, remote) {
+  const byId = new Map(remote.map(c => [String(c.id), c]));
+  if (byId.size !== remote.length || byId.has("")) throw new Error("Ongeldige of dubbele contact-ID's in de database.");
+  let localOnly = 0;
+  const merged = local.map(c => {
+    const id = String(c.id);
+    const match = byId.get(id);
+    if (!match) { localOnly++; return c; }
+    byId.delete(id);
+    // Behoud onbekende lokale velden en bestaande referenties.
+    return { ...c, ...match, id: c.id };
+  });
+  return { contacts: [...merged, ...byId.values()], localOnly };
+}
+
+// Volg CSV-aanhalingstekens, ook bij scheidingstekens en nieuwe regels in notities.
+export function parseContactCsv(text) {
+  text = String(text).replace(/^\uFEFF/, "");
+  const header = text.split(/\r?\n/, 1)[0];
+  const delimiter = header.includes(";") ? ";" : ",";
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  const finish = () => {
+    row.push(cell);
+    if (row.some(v => v.trim())) rows.push(row);
+    row = []; cell = "";
+  };
+  for (let i=0; i<text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted && text[i+1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (ch === delimiter && !quoted) {
+      row.push(cell); cell = "";
+    } else if ((ch === "\r" || ch === "\n") && !quoted) {
+      if (ch === "\r" && text[i+1] === "\n") i++;
+      finish();
+    } else cell += ch;
+  }
+  if (quoted) throw new Error("CSV bevat een niet-afgesloten aanhalingsteken.");
+  if (cell || row.length) finish();
+  return rows;
 }
 
 function payloadFrom(form) {
@@ -218,44 +263,52 @@ export function bindContacten(root, { data, toast }) {
     applyFilter();
   };
 
-  const cache = () => {
-    try { save(data); } catch (_) {}
+  const ownerId = sessionStorage.getItem("vakento.uid");
+  let remoteIds = null;
+  let busy = false;
+
+  // Lees vlak voor een wijziging de meest recente administratie. Een antwoord
+  // van een oude pagina mag nooit offertes, uren of facturen terugdraaien.
+  const updateContacts = (change) => {
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) {
+      throw new Error("De sessie is gewijzigd; lokale administratie niet aangepast.");
+    }
+    const latest = load();
+    latest.klanten = change(latest.klanten);
+    save(latest);
+    Object.assign(data, latest);
+    if (list.isConnected) renderRows();
+  };
+
+  const readRemoteContact = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("Ongeldig contactantwoord van de database.");
+    }
+    const contact = normalize(value);
+    if (!contact.id || !contact.name) throw new Error("Ongeldig contactantwoord van de database.");
+    return contact;
   };
 
   const syncFromDatabase = async () => {
     try {
       const out = await api("/api/contacts", null, "GET");
-      const rows = out.contacts || out.contacten || [];
-      const remote = rows.map(normalize);
-      const local = (data.klanten || []).map(normalize);
-
-      // Eerste synchronisatie: staat de server nog leeg maar zijn er lokaal al
-      // contacten, zet die dan eerst veilig over naar de centrale database.
-      if (!remote.length && local.length) {
-        const migrated = [];
-        for (const contact of local) {
-          const payload = { ...contact };
-          delete payload.id;
-          try {
-            const saved = await api("/api/contacts", payload, "POST");
-            migrated.push(normalize(saved.contact || saved));
-          } catch (_) {}
-        }
-        if (migrated.length) {
-          data.klanten = migrated;
-          cache();
-          renderRows();
-          setState("Database verbonden");
-          return;
-        }
-      }
-
-      data.klanten = remote;
-      cache();
-      renderRows();
-      setState("Database verbonden");
+      const rows = out?.contacts ?? out?.contacten;
+      if (!Array.isArray(rows)) throw new Error("Ongeldige contactenlijst van de database.");
+      const remote = rows.map(readRemoteContact);
+      if (new Set(remote.map(c => c.id)).size !== remote.length) throw new Error("Dubbele contact-ID's in de database.");
+      if (!list.isConnected || busy) return;
+      remoteIds = new Set(remote.map(c => c.id));
+      let localOnly = 0;
+      updateContacts(current => {
+        const merged = mergeContacts(current, remote);
+        localOnly = merged.localOnly;
+        return merged.contacts;
+      });
+      setState(localOnly
+        ? `Database verbonden · ${localOnly} lokale contacten bewaard (niet gesynchroniseerd)`
+        : "Database verbonden", !localOnly);
     } catch (err) {
-      setState("Database niet bereikbaar · lokale contacten", false);
+      setState("Database niet bereikbaar of onvolledig · lokale contacten bewaard", false);
     }
   };
 
@@ -305,46 +358,65 @@ export function bindContacten(root, { data, toast }) {
     const payload = payloadFrom(form);
     if (!payload.name) return;
     const id = String(form.elements.id.value || "");
+    if (busy) return;
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) return toast("Sessie gewijzigd. Vernieuw de pagina.");
+    busy = true;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
     try {
-      const out = id
-        ? await api("/api/contacts/" + encodeURIComponent(id), payload, "PUT")
-        : await api("/api/contacts", payload, "POST");
-      const saved = normalize(out.contact || out);
-      if (id) {
-        const i = data.klanten.findIndex((x) => String(x.id) === id);
-        if (i >= 0) data.klanten[i] = saved;
+      const localOnly = !!(id && remoteIds && !remoteIds.has(id));
+      let saved;
+      if (localOnly) {
+        saved = { ...payload, id };
       } else {
-        data.klanten.unshift(saved);
+        const out = id
+          ? await api("/api/contacts/" + encodeURIComponent(id), payload, "PUT")
+          : await api("/api/contacts", payload, "POST");
+        saved = readRemoteContact(out?.contact || out);
+        if (id && saved.id !== id) throw new Error("De database gaf een afwijkend contact-ID terug.");
+        remoteIds?.add(saved.id);
       }
-      cache();
-      renderRows();
+      updateContacts(current => id
+        ? current.map(c => String(c.id) === id ? { ...c, ...saved } : c)
+        : [saved, ...current.filter(c => String(c.id) !== saved.id)]);
       dialog.close();
-      toast(id ? "Contact bijgewerkt" : "Contact toegevoegd");
-      setState("Database verbonden");
+      toast(localOnly ? "Contact lokaal bijgewerkt (niet gesynchroniseerd)" : id ? "Contact bijgewerkt" : "Contact toegevoegd");
+      setState(localOnly ? "Contact lokaal opgeslagen · niet gesynchroniseerd" : "Contact opgeslagen", !localOnly);
     } catch (err) {
       setState(err.message || "Opslaan in database mislukt.", false);
-      toast("Contact kon niet in de database worden opgeslagen");
+      toast("Contact kon niet worden opgeslagen. Controleer de melding.");
+    } finally {
+      busy = false;
+      if (submit) submit.disabled = false;
     }
   });
 
   root.querySelector("[data-contact-delete]")?.addEventListener("click", async () => {
     const id = String(form?.elements.id.value || "");
     if (!id) return;
-    const linked = data.klussen.some((k) => String(k.klant) === id) ||
-      data.offertes.some((o) => String(o.klant) === id) ||
-      data.facturen.some((f) => String(f.klant) === id);
+    if (busy) return;
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) return toast("Sessie gewijzigd. Vernieuw de pagina.");
+    let latest;
+    try { latest = load(); } catch (_) { return toast("Administratie niet leesbaar. Er is niets verwijderd."); }
+    const linked = latest.klussen.some((k) => String(k.klant) === id) ||
+      latest.offertes.some((o) => String(o.klant) === id) ||
+      latest.facturen.some((f) => String(f.klant) === id);
     if (linked) return toast("Contact is gekoppeld aan een opdracht, offerte of factuur.");
     const ct = data.klanten.find((x) => String(x.id) === id);
     if (!confirm("Contact verwijderen: " + (ct?.name || "") + "?")) return;
+    busy = true;
     try {
-      await api("/api/contacts/" + encodeURIComponent(id), {}, "DELETE");
-      data.klanten = data.klanten.filter((x) => String(x.id) !== id);
-      cache();
-      renderRows();
+      if (!remoteIds || remoteIds.has(id)) {
+        await api("/api/contacts/" + encodeURIComponent(id), {}, "DELETE");
+        remoteIds?.delete(id);
+      }
+      updateContacts(current => current.filter(x => String(x.id) !== id));
       dialog.close();
       toast("Contact verwijderd");
     } catch (err) {
       toast(err.message || "Verwijderen mislukt");
+    } finally {
+      busy = false;
     }
   });
 
@@ -381,15 +453,17 @@ export function bindContacten(root, { data, toast }) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter(Boolean);
-    if (lines.length < 2) return toast("Geen contacten gevonden");
-    const delimiter = lines[0].includes(";") ? ";" : ",";
-    const clean = (s) => String(s || "").trim().replace(/^"|"$/g, "").replace(/""/g, '"');
-    const headers = lines[0].split(delimiter).map((v) => clean(v).toLowerCase());
+    let rows;
+    try { rows = parseContactCsv(await file.text()); }
+    catch (err) { return toast(err.message || "CSV niet leesbaar."); }
+    if (rows.length < 2) return toast("Geen contacten gevonden");
+    const headers = rows[0].map(v => v.trim().toLowerCase());
+    if (busy) return toast("Wacht totdat de huidige contactactie klaar is.");
+    busy = true;
     let added = 0;
-    for (const line of lines.slice(1)) {
-      const vals = line.split(delimiter).map(clean);
+    let failed = 0;
+    const imported = [];
+    for (const vals of rows.slice(1)) {
       const get = (...names) => {
         for (const n of names) {
           const i = headers.indexOf(n);
@@ -410,11 +484,22 @@ export function bindContacten(root, { data, toast }) {
       };
       try {
         const out = await api("/api/contacts", payload, "POST");
-        data.klanten.push(normalize(out.contact || out));
+        const saved = readRemoteContact(out?.contact || out);
+        imported.push(saved);
+        remoteIds?.add(saved.id);
         added++;
-      } catch (_) {}
+      } catch (_) { failed++; }
     }
-    cache(); renderRows(); toast(added + " contacten geïmporteerd");
+    try {
+      if (imported.length) updateContacts(current => {
+        const ids = new Set(current.map(c => String(c.id)));
+        return [...current, ...imported.filter(c => !ids.has(c.id))];
+      });
+      toast(added + " contacten geïmporteerd" + (failed ? " · " + failed + " mislukt" : ""));
+    } catch (err) {
+      toast("Contacten op server opgeslagen, maar lokaal bijwerken mislukt.");
+      setState(err.message, false);
+    } finally { busy = false; }
   });
 
   bindEditButtons();

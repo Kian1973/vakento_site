@@ -1,4 +1,4 @@
-import { euro, iso } from "./store.js?v=boek1";
+import { euro, iso } from "./store.js?v=repair20261227";
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const n = (v) => {

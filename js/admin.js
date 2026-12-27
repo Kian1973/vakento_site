@@ -1,4 +1,4 @@
-import { api, euro, gb, me } from "./api.js";
+import { api, euro, gb, me } from "./api.js?v=repair20261227";
 
 const login = document.querySelector("[data-login]");
 const board = document.querySelector("[data-board]");

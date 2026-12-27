@@ -1,4 +1,4 @@
-import { api } from "./api.js";
+import { api } from "./api.js?v=repair20261227";
 
 const state = {
   files: [],

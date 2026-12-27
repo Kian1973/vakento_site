@@ -28,7 +28,7 @@ async function requestOnce(path, body, method) {
   }
 
   if (!res.ok) {
-    const err = new Error(data.error || data.message || "Fout");
+    const err = new Error(data?.error || data?.message || "Fout");
     err.status = res.status;
     err.data = data;
     throw err;
@@ -90,11 +90,33 @@ export async function logout() {
 
 export async function me() {
   try {
-    return await api("/api/me?t=" + Date.now(), null, "GET");
+    const user = await api("/api/me?t=" + Date.now(), null, "GET");
+    if (!user || typeof user !== "object" || Array.isArray(user) ||
+        (typeof user.paid !== "boolean" && !user.email)) {
+      throw new Error("Ongeldig sessieantwoord van Vakento.");
+    }
+    return user;
   } catch (err) {
     window.VakentoHeal?.report?.(err, { kind: "session-check" });
-    return { paid: false };
+    if ([401, 403].includes(Number(err?.status))) return { paid: false };
+    return { paid: false, sessionUnavailable: true };
   }
+}
+
+export function hasWorkspaceAccess(user) {
+  return user?.paid === true && typeof user.email === "string" && !!user.email.trim()
+    && ["string", "number"].includes(typeof user.id) && !!String(user.id).trim();
+}
+
+export function clearSessionIdentity() {
+  sessionStorage.removeItem("vakento.uid");
+  sessionStorage.removeItem("vakento.firm");
+}
+
+export function setSessionIdentity(user) {
+  if (!hasWorkspaceAccess(user)) throw new Error("Vakento kan je gebruikers-ID niet controleren.");
+  sessionStorage.setItem("vakento.uid", String(user.id));
+  sessionStorage.setItem("vakento.firm", String(user.name || ""));
 }
 
 export function euro(n) {

@@ -1,5 +1,5 @@
-import { euro, klant } from "./store.js?v=open1";
-import { api } from "./api.js";
+import { euro, klant } from "./store.js?v=repair20261227";
+import { api } from "./api.js?v=repair20261227";
 
 export function papierVan(data) {
   const p = data.papier || {};
@@ -108,9 +108,10 @@ function regelsTabel(regels) {
   const btw9Basis = normalized.filter((r) => r.btw === 9 && !r.btwVerlegd).reduce((sum, r) => sum + r.bedrag, 0);
   const btw21Basis = normalized.filter((r) => r.btw === 21 && !r.btwVerlegd).reduce((sum, r) => sum + r.bedrag, 0);
   const verlegdBasis = normalized.filter((r) => r.btwVerlegd).reduce((sum, r) => sum + r.bedrag, 0);
-  const btw9 = btw9Basis * 0.09;
-  const btw21 = btw21Basis * 0.21;
-  const totaal = excl + btw9 + btw21;
+  const round = value => Math.round((value + Number.EPSILON) * 100) / 100;
+  const btw9 = round(btw9Basis * 0.09);
+  const btw21 = round(btw21Basis * 0.21);
+  const totaal = round(round(excl) + btw9 + btw21);
 
   return `
     <table class="brief-tabel">
@@ -192,7 +193,7 @@ export function htmlOfferte(data, o) {
 
 export function htmlFactuur(data, f) {
   const c = klant(data, f.klant);
-  const regels = (f.regels && f.regels.length) ? f.regels : [{ tekst: f.titel, bedrag: f.bedrag, btw: f.btw || 21 }];
+  const regels = (f.regels && f.regels.length) ? f.regels : [{ tekst: f.titel, bedrag: f.bedrag, btw: f.btw ?? 21, btwVerlegd: f.btwVerlegd === true }];
   const binnen = `
     <div class="brief-meta">
       <div>

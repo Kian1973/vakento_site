@@ -22,65 +22,39 @@
   (async () => {
     const msg = document.querySelector("[data-msg]");
     try {
-      await fetch("/api/logout?t=" + Date.now(), {
+      const res = await fetch("/api/logout?t=" + Date.now(), {
         method: "POST",
         credentials: "include",
         cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-cache",
-          "Pragma": "no-cache"
-        },
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-cache" },
         body: "{}"
       });
-    } catch (_) {}
-
-    try {
-      sessionStorage.clear();
+      if (!res.ok) throw new Error("Uitloggen mislukt.");
+      const check = await fetch("/api/me?t=" + Date.now(), {
+        credentials: "include", cache: "no-store"
+      });
+      if (![401,403].includes(check.status)) {
+        if (!check.ok) throw new Error("Sessiecontrole mislukt.");
+        const data = await check.json();
+        if (!data || typeof data !== "object" || data.email || data.paid === true) {
+          throw new Error("Sessie is mogelijk nog actief.");
+        }
+      }
+      sessionStorage.removeItem("vakento.uid");
+      sessionStorage.removeItem("vakento.firm");
       localStorage.removeItem("vakento.uid");
       localStorage.removeItem("vakento.firm");
-    } catch (_) {}
-
-    try {
-      if ("caches" in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.filter(k => k.startsWith("vakento-app-")).map(k => caches.delete(k)));
+    } catch (error) {
+      if (msg) {
+        msg.textContent = "Uitloggen kon niet worden bevestigd. Sluit deze pagina niet af als je op een gedeeld apparaat werkt.";
+        const retry = document.createElement("button");
+        retry.className = "btn";
+        retry.textContent = "Probeer opnieuw";
+        retry.onclick = () => location.reload();
+        msg.after(retry);
       }
-    } catch (_) {}
-
-    try {
-      if ("serviceWorker" in navigator) {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map(r => r.update().catch(() => {})));
-      }
-    } catch (_) {}
-
-    try {
-      const check = await fetch("/api/me?t=" + Date.now(), {
-        method: "GET",
-        credentials: "include",
-        cache: "no-store",
-        headers: {"Cache-Control":"no-cache","Pragma":"no-cache"}
-      });
-      const data = await check.json().catch(() => ({}));
-      if (data && data.email) {
-        if (msg) msg.textContent = "De sessie is nog actief. Nogmaals uitloggen…";
-        try {
-          await fetch("/api/logout?t=" + Date.now(), {
-            method: "POST",
-            credentials: "include",
-            cache: "no-store",
-            keepalive: true,
-            headers: {
-              "Content-Type": "application/json",
-              "Cache-Control": "no-cache",
-              "Pragma": "no-cache"
-            },
-            body: "{}"
-          });
-        } catch (_) {}
-      }
-    } catch (_) {}
+      return;
+    }
 
     location.replace("/account.html?uitgelogd=1&t=" + Date.now());
   })();

@@ -1,4 +1,4 @@
-import { api, gb } from "./api.js";
+import { api, gb } from "./api.js?v=repair20261227";
 
 function esc(s) {
   return String(s || "")

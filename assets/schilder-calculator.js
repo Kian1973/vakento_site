@@ -169,12 +169,17 @@
   });
   document.getElementById("printResult")?.addEventListener("click",()=>window.print());
   update();
-  Promise.all([
-    fetch("/api/me",{credentials:"same-origin",cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null),
-    fetch("/api/public-calculators/status",{credentials:"same-origin",cache:"no-store"}).then(r=>{if(!r.ok)throw Error("quota");return r.json();})
-  ]).then(([user,quota])=>{
-    if(!quota || !Number.isInteger(quota.used)) throw Error("Invalid quota");
-    member=!!(user && user.paid===true);
-    used=quota.used;ready=true;update();
-  }).catch(()=>{counter.textContent="Gratis berekeningen tijdelijk niet beschikbaar. Probeer later opnieuw.";});
+  fetch("/api/me",{credentials:"same-origin",cache:"no-store"})
+    .then(r=>r.ok?r.json():null).catch(()=>null)
+    .then(async user=>{
+      member=!!(user && user.paid===true);
+      if(member){ready=true;update();return;}
+      const response=await fetch("/api/public-calculators/status",{credentials:"same-origin",cache:"no-store"});
+      if(!response.ok) throw Error("quota");
+      const quota=await response.json();
+      if(!quota || !Number.isInteger(quota.used) || quota.used<0 || quota.used>LIMIT ||
+          (quota.limit!=null && quota.limit!==LIMIT)) throw Error("Invalid quota");
+      used=quota.used;ready=true;update();
+    }).catch(()=>{counter.textContent="Gratis berekeningen tijdelijk niet beschikbaar. Probeer later opnieuw.";});
+
 })();

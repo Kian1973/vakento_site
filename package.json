@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --grep-invert @ci",
     "test:smoke": "playwright test --grep @smoke",
     "test:full": "playwright test --grep @full",
     "test:headed": "playwright test --headed"

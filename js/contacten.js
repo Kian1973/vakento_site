@@ -1,5 +1,5 @@
-import { api } from "./api.js";
-import { save } from "./store.js?v=open1";
+import { api } from "./api.js?v=repair20261227";
+import { load, save, adoptSaved } from "./store.js?v=repair20261227";
 
 const esc = (s) => String(s ?? "")
   .replace(/&/g, "&amp;")
@@ -7,8 +7,20 @@ const esc = (s) => String(s ?? "")
   .replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;");
 
-function num(c, index) {
-  return String(c.klantnr || c.customerNumber || (1001 + index));
+function num(c) {
+  return String(c.klantnr || c.customerNumber || c.customer_number || "—");
+}
+
+export function nextContactNumber(contacts) {
+  const claimed = new Set(contacts.map(c => String(c.klantnr || c.customerNumber || c.customer_number || "").trim()));
+  let candidate = 1001;
+  for (const number of claimed) {
+    if (/^\d+$/.test(number) && Number.isSafeInteger(Number(number)) && Number(number) < Number.MAX_SAFE_INTEGER) {
+      candidate = Math.max(candidate, Number(number) + 1);
+    }
+  }
+  while (claimed.has(String(candidate))) candidate++;
+  return String(candidate);
 }
 
 function normalize(c = {}) {
@@ -29,9 +41,109 @@ function normalize(c = {}) {
     btw: c.btw || c.vatNumber || c.vat_number || "",
     oin: c.oin || "",
     klantnr: c.klantnr || c.customerNumber || c.customer_number || "",
-    betaaltermijn: Number(c.betaaltermijn || c.paymentTermDays || c.payment_term_days || 30),
+    betaaltermijn: Number(c.betaaltermijn ?? c.paymentTermDays ?? c.payment_term_days ?? 30),
     notitie: c.notitie || c.notes || "",
   };
+}
+
+// IDs zijn de enige veilige koppeling; nooit op naam of e-mail raden.
+export function mergeContacts(local, remote) {
+  const byId = new Map(remote.map(c => [String(c.id), c]));
+  if (byId.size !== remote.length || byId.has("")) throw new Error("Ongeldige of dubbele contact-ID's in de database.");
+  let localOnly = 0;
+  const merged = local.map(c => {
+    const id = String(c.id);
+    const match = byId.get(id);
+    if (!match) { localOnly++; return c; }
+    byId.delete(id);
+    // Behoud onbekende lokale velden en bestaande referenties.
+    return { ...c, ...match, id: c.id };
+  });
+  return { contacts: [...merged, ...byId.values()], localOnly };
+}
+
+// Volg CSV-aanhalingstekens, ook bij scheidingstekens en nieuwe regels in notities.
+export function parseContactCsv(text) {
+  text = String(text).replace(/^\uFEFF/, "");
+  const header = text.split(/\r?\n/, 1)[0];
+  const delimiter = header.includes(";") ? ";" : ",";
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  const finish = () => {
+    row.push(cell);
+    if (row.some(v => v.trim())) rows.push(row);
+    row = []; cell = "";
+  };
+  for (let i=0; i<text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted && text[i+1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (ch === delimiter && !quoted) {
+      row.push(cell); cell = "";
+    } else if ((ch === "\r" || ch === "\n") && !quoted) {
+      if (ch === "\r" && text[i+1] === "\n") i++;
+      finish();
+    } else cell += ch;
+  }
+  if (quoted) throw new Error("CSV bevat een niet-afgesloten aanhalingsteken.");
+  if (cell || row.length) finish();
+  return rows;
+}
+
+// Voorspel de import zonder iets op te slaan. Klantnummers zijn verplicht:
+// namen en e-mailadressen zijn niet betrouwbaar genoeg om klanten te koppelen.
+export function planContactImport(rows, existing) {
+  if (!Array.isArray(rows) || rows.length < 2) throw new Error("Geen contacten gevonden.");
+  const headers = rows[0].map(v => String(v).trim().toLowerCase());
+  if (new Set(headers).size !== headers.length) throw new Error("CSV bevat dubbele kolomnamen.");
+  if (!headers.includes("klantnummer")) throw new Error("CSV moet een kolom Klantnummer bevatten.");
+  const key = value => String(value ?? "").trim().toLowerCase();
+  const numberOf = c => key(c.klantnr || c.customerNumber || c.customer_number);
+  const known = new Map();
+  for (const contact of existing) {
+    const number = numberOf(contact);
+    if (!number) continue;
+    if (!known.has(number)) known.set(number, []);
+    known.get(number).push(contact);
+  }
+  const seen = new Set(), additions = [], skipped = [], conflicts = [];
+  for (const vals of rows.slice(1)) {
+    if (vals.length !== headers.length) throw new Error("CSV bevat een rij met een afwijkend aantal kolommen.");
+    const get = (...names) => {
+      for (const n of names) {
+        const i = headers.indexOf(n);
+        if (i >= 0) return String(vals[i] ?? "").trim();
+      }
+      return "";
+    };
+    const name = get("naam","bedrijfsnaam","contact");
+    const klantnr = get("klantnummer");
+    const number = key(klantnr);
+    if (!name || !number) throw new Error("Iedere contactregel moet een naam en klantnummer bevatten.");
+    if (seen.has(number)) throw new Error("Dubbel klantnummer in CSV. Er is niets geïmporteerd.");
+    seen.add(number);
+    const matches = known.get(number);
+    if (matches) {
+      // Bestaande gegevens altijd behouden. Afwijkende namen apart signaleren.
+      const ids = new Set(matches.map(c => String(c.id || "")));
+      const sameName = matches.every(c => key(c.name || c.companyName || c.company_name) === key(name));
+      (ids.size === 1 && sameName ? skipped : conflicts).push(klantnr);
+      continue;
+    }
+    const term = get("betaaltermijn");
+    const betaaltermijn = term === "" ? 30 : Number(term);
+    if (!Number.isInteger(betaaltermijn) || betaaltermijn < 0) throw new Error("Ongeldige betaaltermijn in CSV.");
+    additions.push({
+      entityType:"bedrijf",
+      type:(get("type") || "klant").toLowerCase().includes("lever") ? "leverancier" : "klant",
+      name, contact:get("contactpersoon"), email:get("e-mail","email"), tel:get("telefoon","telefoonnummer"),
+      adres:get("adres"), postcode:get("postcode"), plaats:get("plaats"), land:get("land") || "Nederland",
+      kvk:get("kvk","kvk-nummer"), btw:get("btw","btw-nummer"), oin:get("oin"), klantnr,
+      factuurEmail:get("factuur e-mail"), betaaltermijn, notitie:get("notitie")
+    });
+  }
+  return { additions, skipped, conflicts };
 }
 
 function payloadFrom(form) {
@@ -65,7 +177,7 @@ function rowsHtml(contacts = []) {
     const c = normalize(ct);
     const search = [c.name,c.contact,c.email,c.factuurEmail,c.plaats,c.tel,c.klantnr,c.kvk,c.btw,c.type]
       .filter(Boolean).join(" ").toLowerCase();
-    const meta = [c.contact, "nr. " + num(c,index)].filter(Boolean).join(" · ");
+    const meta = [c.contact, "nr. " + num(c)].filter(Boolean).join(" · ");
     const reach = [
       c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "",
       c.tel ? `<a href="tel:${esc(c.tel)}">${esc(c.tel)}</a>` : ""
@@ -176,7 +288,7 @@ export function viewContacten(data) {
             <label>OIN<input name="oin" maxlength="50"></label>
             <label>Factuur e-mail<input name="factuurEmail" type="email" maxlength="190"></label>
             <label>Betaaltermijn
-              <select name="betaaltermijn"><option value="14">14 dagen</option><option value="30" selected>30 dagen</option><option value="60">60 dagen</option></select>
+              <input name="betaaltermijn" type="number" min="0" step="1" value="30" required>
             </label>
             <label class="wide">Notitie<textarea name="notitie" rows="3" maxlength="2000"></textarea></label>
           </div>
@@ -218,44 +330,82 @@ export function bindContacten(root, { data, toast }) {
     applyFilter();
   };
 
-  const cache = () => {
-    try { save(data); } catch (_) {}
+  const ownerId = sessionStorage.getItem("vakento.uid");
+  let remoteIds = null;
+  let busy = false;
+
+  // Lees vlak voor een wijziging de meest recente administratie. Een antwoord
+  // van een oude pagina mag nooit offertes, uren of facturen terugdraaien.
+  const updateContacts = (change) => {
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) {
+      throw new Error("De sessie is gewijzigd; lokale administratie niet aangepast.");
+    }
+    const latest = load();
+    latest.klanten = change(latest.klanten);
+    save(latest);
+    adoptSaved(data, latest);
+    if (list.isConnected) renderRows();
+  };
+
+  const readRemoteContact = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("Ongeldig contactantwoord van de database.");
+    }
+    const contact = normalize(value);
+    // Een lijst- of schrijfantwoord kan slechts enkele velden bevatten.
+    // Vul ontbrekende velden niet met defaults: dat zou bestaande data wissen.
+    const fields = {
+      entityType:["entityType","entity_type"], type:["type","contactType","contact_type"],
+      contact:["contact","contactPerson","contact_person"], email:["email"],
+      factuurEmail:["factuurEmail","invoiceEmail","invoice_email"], tel:["tel","phone"],
+      adres:["adres","address"], postcode:["postcode","postalCode","postal_code"],
+      plaats:["plaats","city"], land:["land","country"], kvk:["kvk","kvkNumber","kvk_number"],
+      btw:["btw","vatNumber","vat_number"], oin:["oin"],
+      klantnr:["klantnr","customerNumber","customer_number"],
+      betaaltermijn:["betaaltermijn","paymentTermDays","payment_term_days"], notitie:["notitie","notes"]
+    };
+    for (const [field, aliases] of Object.entries(fields)) {
+      if (!aliases.some(alias => Object.hasOwn(value, alias) && value[alias] != null)) {
+        delete contact[field];
+      }
+    }
+    if (!contact.id || !contact.name) throw new Error("Ongeldig contactantwoord van de database.");
+    return contact;
+  };
+
+  const assertOwner = async () => {
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) {
+      throw new Error("Sessie gewijzigd. Contactactie gestopt.");
+    }
+    const user = await api("/api/me?t=" + Date.now(), null, "GET");
+    if (String(user?.id ?? "") !== ownerId || user?.paid !== true ||
+        sessionStorage.getItem("vakento.uid") !== ownerId) {
+      throw new Error("Account kon niet worden gecontroleerd. Contactactie gestopt.");
+    }
   };
 
   const syncFromDatabase = async () => {
     try {
+      await assertOwner();
       const out = await api("/api/contacts", null, "GET");
-      const rows = out.contacts || out.contacten || [];
-      const remote = rows.map(normalize);
-      const local = (data.klanten || []).map(normalize);
-
-      // Eerste synchronisatie: staat de server nog leeg maar zijn er lokaal al
-      // contacten, zet die dan eerst veilig over naar de centrale database.
-      if (!remote.length && local.length) {
-        const migrated = [];
-        for (const contact of local) {
-          const payload = { ...contact };
-          delete payload.id;
-          try {
-            const saved = await api("/api/contacts", payload, "POST");
-            migrated.push(normalize(saved.contact || saved));
-          } catch (_) {}
-        }
-        if (migrated.length) {
-          data.klanten = migrated;
-          cache();
-          renderRows();
-          setState("Database verbonden");
-          return;
-        }
-      }
-
-      data.klanten = remote;
-      cache();
-      renderRows();
-      setState("Database verbonden");
+      const rows = out?.contacts ?? out?.contacten;
+      if (!Array.isArray(rows)) throw new Error("Ongeldige contactenlijst van de database.");
+      const remote = rows.map(readRemoteContact);
+      if (new Set(remote.map(c => c.id)).size !== remote.length) throw new Error("Dubbele contact-ID's in de database.");
+      await assertOwner();
+      if (!list.isConnected || busy) return;
+      remoteIds = new Set(remote.map(c => c.id));
+      let localOnly = 0;
+      updateContacts(current => {
+        const merged = mergeContacts(current, remote);
+        localOnly = merged.localOnly;
+        return merged.contacts;
+      });
+      setState(localOnly
+        ? `Database verbonden · ${localOnly} lokale contacten bewaard (niet gesynchroniseerd)`
+        : "Database verbonden", !localOnly);
     } catch (err) {
-      setState("Database niet bereikbaar · lokale contacten", false);
+      setState("Database niet bereikbaar of onvolledig · lokale contacten bewaard", false);
     }
   };
 
@@ -275,9 +425,9 @@ export function bindContacten(root, { data, toast }) {
     form.elements.btw.value = c?.btw || "";
     form.elements.tel.value = c?.tel || "";
     form.elements.oin.value = c?.oin || "";
-    form.elements.klantnr.value = c?.klantnr || String(1001 + (data.klanten || []).length);
+    form.elements.klantnr.value = c?.klantnr || (c ? "" : nextContactNumber(data.klanten || []));
     form.elements.factuurEmail.value = c?.factuurEmail || "";
-    form.elements.betaaltermijn.value = String(c?.betaaltermijn || 30);
+    form.elements.betaaltermijn.value = String(c?.betaaltermijn ?? 30);
     form.elements.notitie.value = c?.notitie || "";
     const entity = form.querySelector(`[name="entityType"][value="${c?.entityType || "bedrijf"}"]`);
     if (entity) entity.checked = true;
@@ -304,47 +454,75 @@ export function bindContacten(root, { data, toast }) {
     e.preventDefault();
     const payload = payloadFrom(form);
     if (!payload.name) return;
+    if (!Number.isInteger(payload.betaaltermijn) || payload.betaaltermijn < 0) return toast("Vul een geldige betaaltermijn in dagen in.");
     const id = String(form.elements.id.value || "");
+    if (busy) return;
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) return toast("Sessie gewijzigd. Vernieuw de pagina.");
+    busy = true;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
     try {
-      const out = id
-        ? await api("/api/contacts/" + encodeURIComponent(id), payload, "PUT")
-        : await api("/api/contacts", payload, "POST");
-      const saved = normalize(out.contact || out);
-      if (id) {
-        const i = data.klanten.findIndex((x) => String(x.id) === id);
-        if (i >= 0) data.klanten[i] = saved;
+      await assertOwner();
+      if (payload.klantnr && load().klanten.some(c =>
+        String(c.id) !== id &&
+        String(c.klantnr || c.customerNumber || c.customer_number || "").trim().toLowerCase() === payload.klantnr.trim().toLowerCase()
+      )) throw new Error("Dit klantnummer is al in gebruik. Kies een uniek klantnummer.");
+      const localOnly = !!(id && remoteIds && !remoteIds.has(id));
+      let saved;
+      if (localOnly) {
+        saved = { ...payload, id };
       } else {
-        data.klanten.unshift(saved);
+        const out = id
+          ? await api("/api/contacts/" + encodeURIComponent(id), payload, "PUT")
+          : await api("/api/contacts", payload, "POST");
+        saved = readRemoteContact(out?.contact || out);
+        if (id && saved.id !== id) throw new Error("De database gaf een afwijkend contact-ID terug.");
+        remoteIds?.add(saved.id);
       }
-      cache();
-      renderRows();
+      await assertOwner();
+      updateContacts(current => id
+        ? current.map(c => String(c.id) === id ? { ...c, ...saved } : c)
+        : [saved, ...current.filter(c => String(c.id) !== saved.id)]);
       dialog.close();
-      toast(id ? "Contact bijgewerkt" : "Contact toegevoegd");
-      setState("Database verbonden");
+      toast(localOnly ? "Contact lokaal bijgewerkt (niet gesynchroniseerd)" : id ? "Contact bijgewerkt" : "Contact toegevoegd");
+      setState(localOnly ? "Contact lokaal opgeslagen · niet gesynchroniseerd" : "Contact opgeslagen", !localOnly);
     } catch (err) {
       setState(err.message || "Opslaan in database mislukt.", false);
-      toast("Contact kon niet in de database worden opgeslagen");
+      toast("Contact kon niet worden opgeslagen. Controleer de melding.");
+    } finally {
+      busy = false;
+      if (submit) submit.disabled = false;
     }
   });
 
   root.querySelector("[data-contact-delete]")?.addEventListener("click", async () => {
     const id = String(form?.elements.id.value || "");
     if (!id) return;
-    const linked = data.klussen.some((k) => String(k.klant) === id) ||
-      data.offertes.some((o) => String(o.klant) === id) ||
-      data.facturen.some((f) => String(f.klant) === id);
+    if (busy) return;
+    if (!ownerId || sessionStorage.getItem("vakento.uid") !== ownerId) return toast("Sessie gewijzigd. Vernieuw de pagina.");
+    let latest;
+    try { latest = load(); } catch (_) { return toast("Administratie niet leesbaar. Er is niets verwijderd."); }
+    const linked = latest.klussen.some((k) => String(k.klant) === id) ||
+      latest.offertes.some((o) => String(o.klant) === id) ||
+      latest.facturen.some((f) => String(f.klant) === id);
     if (linked) return toast("Contact is gekoppeld aan een opdracht, offerte of factuur.");
     const ct = data.klanten.find((x) => String(x.id) === id);
     if (!confirm("Contact verwijderen: " + (ct?.name || "") + "?")) return;
+    busy = true;
     try {
-      await api("/api/contacts/" + encodeURIComponent(id), {}, "DELETE");
-      data.klanten = data.klanten.filter((x) => String(x.id) !== id);
-      cache();
-      renderRows();
+      await assertOwner();
+      if (!remoteIds || remoteIds.has(id)) {
+        await api("/api/contacts/" + encodeURIComponent(id), {}, "DELETE");
+        remoteIds?.delete(id);
+      }
+      await assertOwner();
+      updateContacts(current => current.filter(x => String(x.id) !== id));
       dialog.close();
       toast("Contact verwijderd");
     } catch (err) {
       toast(err.message || "Verwijderen mislukt");
+    } finally {
+      busy = false;
     }
   });
 
@@ -367,7 +545,7 @@ export function bindContacten(root, { data, toast }) {
     const headers = ["Klantnummer","Type","Naam","Contactpersoon","E-mail","Telefoon","Adres","Postcode","Plaats","Land","KvK","BTW","OIN","Factuur e-mail","Betaaltermijn","Notitie"];
     const rows = (data.klanten || []).map((raw,index) => {
       const c = normalize(raw);
-      return [c.klantnr || (1001+index),c.type,c.name,c.contact,c.email,c.tel,c.adres,c.postcode,c.plaats,c.land,c.kvk,c.btw,c.oin,c.factuurEmail,c.betaaltermijn,c.notitie];
+      return [c.klantnr,c.type,c.name,c.contact,c.email,c.tel,c.adres,c.postcode,c.plaats,c.land,c.kvk,c.btw,c.oin,c.factuurEmail,c.betaaltermijn,c.notitie];
     });
     const cell = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
     const csv = "\uFEFF" + [headers,...rows].map((r) => r.map(cell).join(";")).join("\r\n");
@@ -381,40 +559,66 @@ export function bindContacten(root, { data, toast }) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter(Boolean);
-    if (lines.length < 2) return toast("Geen contacten gevonden");
-    const delimiter = lines[0].includes(";") ? ";" : ",";
-    const clean = (s) => String(s || "").trim().replace(/^"|"$/g, "").replace(/""/g, '"');
-    const headers = lines[0].split(delimiter).map((v) => clean(v).toLowerCase());
-    let added = 0;
-    for (const line of lines.slice(1)) {
-      const vals = line.split(delimiter).map(clean);
-      const get = (...names) => {
-        for (const n of names) {
-          const i = headers.indexOf(n);
-          if (i >= 0) return vals[i] || "";
+    if (busy) return toast("Wacht totdat de huidige contactactie klaar is.");
+    busy = true;
+    const imported = [];
+    let plan;
+    let interrupted = false;
+    try {
+      const rows = parseContactCsv(await file.text());
+      await assertOwner();
+      // Gebruik een actuele en geldige serverlijst, niet een eerder geladen tabel.
+      const response = await api("/api/contacts", null, "GET");
+      const remoteRows = response?.contacts ?? response?.contacten;
+      if (!Array.isArray(remoteRows)) throw new Error("Contacten op server niet controleerbaar. Niets geïmporteerd.");
+      const remote = remoteRows.map(readRemoteContact);
+      if (new Set(remote.map(c => c.id)).size !== remote.length) throw new Error("Dubbele contact-ID's op de server. Niets geïmporteerd.");
+      const local = load().klanten;
+      plan = planContactImport(rows, [...local, ...remote]);
+      const summary = plan.additions.length + " nieuwe contacten, " + plan.skipped.length +
+        " bestaande overgeslagen en " + plan.conflicts.length + " conflicterende klantnummers overgeslagen.";
+      if (!plan.additions.length) return toast(summary + " Er is niets gewijzigd.");
+      if (!confirm(summary + "\n\nAlleen nieuwe klantnummers toevoegen? Bestaande contacten worden niet gewijzigd.")) {
+        return toast("Import geannuleerd. Er is niets gewijzigd.");
+      }
+      remoteIds = new Set(remote.map(c => c.id));
+      for (const payload of plan.additions) {
+        // Stop bij de eerste fout: een netwerkfout kan een reeds uitgevoerde POST betekenen.
+        // Opnieuw importeren begint altijd met een nieuwe servercontrole.
+        await assertOwner();
+        const latest = load().klanten;
+        if (latest.some(c => String(c.klantnr || c.customerNumber || c.customer_number || "").trim().toLowerCase() === payload.klantnr.toLowerCase())) {
+          throw new Error("Contacten zijn tijdens de import gewijzigd. Controleer de import opnieuw.");
         }
-        return "";
-      };
-      const name = get("naam","bedrijfsnaam","contact");
-      if (!name) continue;
-      const payload = {
-        entityType:"bedrijf",
-        type:(get("type") || "klant").toLowerCase().includes("lever") ? "leverancier" : "klant",
-        name,
-        contact:get("contactpersoon"), email:get("e-mail","email"), tel:get("telefoon","telefoonnummer"),
-        adres:get("adres"), postcode:get("postcode"), plaats:get("plaats"), land:get("land") || "Nederland",
-        kvk:get("kvk","kvk-nummer"), btw:get("btw","btw-nummer"), oin:get("oin"), klantnr:get("klantnummer"),
-        factuurEmail:get("factuur e-mail"), betaaltermijn:Number(get("betaaltermijn") || 30), notitie:get("notitie")
-      };
-      try {
         const out = await api("/api/contacts", payload, "POST");
-        data.klanten.push(normalize(out.contact || out));
-        added++;
-      } catch (_) {}
+        const saved = readRemoteContact(out?.contact || out);
+        if (remoteIds.has(saved.id) || String(saved.klantnr).trim().toLowerCase() !== payload.klantnr.toLowerCase()) {
+          throw new Error("Onverwacht contactantwoord. Controleer de server voordat je opnieuw importeert.");
+        }
+        imported.push(saved);
+        remoteIds.add(saved.id);
+        setState("Import: " + imported.length + " van " + plan.additions.length + " bevestigd");
+      }
+    } catch (err) {
+      interrupted = true;
+      setState(err.message || "Import gestopt.", false);
+      toast((imported.length ? imported.length + " contacten bevestigd. " : "") + "Import gestopt. Controleer de server alvorens opnieuw te proberen. " + (err.message || ""));
+    } finally {
+      try {
+        if (imported.length) await assertOwner();
+        if (imported.length) updateContacts(current => {
+          const ids = new Set(current.map(c => String(c.id)));
+          return [...current, ...imported.filter(c => !ids.has(c.id))];
+        });
+        if (plan && !interrupted && imported.length) {
+          toast(imported.length + " contacten geïmporteerd · " + (plan.skipped.length + plan.conflicts.length) + " overgeslagen");
+          setState("Import voltooid", true);
+        }
+      } catch (err) {
+        toast("Contacten op server bevestigd, maar lokaal bijwerken mislukt.");
+        setState(err.message, false);
+      } finally { busy = false; }
     }
-    cache(); renderRows(); toast(added + " contacten geïmporteerd");
   });
 
   bindEditButtons();

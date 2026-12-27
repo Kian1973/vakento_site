@@ -1,4 +1,4 @@
-import { euro } from "./store.js?v=boek1";
+import { euro } from "./store.js?v=repair20261227";
 
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const n=v=>{const x=Number(String(v??"").replace(",","."));return Number.isFinite(x)?x:0};

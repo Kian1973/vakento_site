@@ -10,7 +10,7 @@ import {
   iso,
   weekDays,
   addDays,
-} from "./store.js?v=boek1";
+} from "./store.js?v=repair20261227";
 import {
   offerteUitTekst,
   briefing,
@@ -25,7 +25,7 @@ import {
   viewCalc,
   viewTaken,
   bindKantoor,
-} from "./kantoor.js?v=btw2";
+} from "./kantoor.js?v=repair20261227";
 import {
   papierVan,
   previewBrief,
@@ -35,13 +35,14 @@ import {
   htmlFactuur,
   htmlDoc,
   openPapier,
-} from "./papier.js?v=btw-verlegd1";
-import { api } from "./api.js";
+} from "./papier.js?v=repair20261227";
+import { api, me, hasWorkspaceAccess } from "./api.js?v=repair20261227";
+import { viewRompslomp, bindRompslomp, mergeImportedData } from "./rompslomp.js?v=repair20261227b";
 import { viewCloud, mountCloud } from "./cloud.js?v=gallery1";
 import { viewSlim, bindSlim } from "./slim.js?v=1";
-import { viewContacten, bindContacten } from "./contacten.js?v=google1";
-import { viewBoekhoudingPlus, bindBoekhoudingPlus } from "./boekhouding-plus.js?v=1";
-import { viewBoekhouder, bindBoekhouder } from "./boekhouder.js?v=1";
+import { viewContacten, bindContacten } from "./contacten.js?v=repair20261227";
+import { viewBoekhoudingPlus, bindBoekhoudingPlus } from "./boekhouding-plus.js?v=repair20261227";
+import { viewBoekhouder, bindBoekhouder } from "./boekhouder.js?v=repair20261227";
 import { viewCalculatie, bindCalculatie } from "./calculatie.js?v=1";
 import { viewBelastingcontrole, bindBelastingcontrole } from "./belastingcontrole.js?v=1";
 import { bindBetalingsherinneringen } from "./praktische-tools.js?v=1";
@@ -79,6 +80,7 @@ const routes = {
   "#/taken": () => viewTaken(data),
   "#/cloud": viewCloud,
   "#/slim": () => viewSlim(data),
+  "#/rompslomp": viewRompslomp,
 };
 
 function toast(msg) {
@@ -90,7 +92,13 @@ function toast(msg) {
 }
 
 function persist() {
-  save(data);
+  try {
+    save(data);
+  } catch (error) {
+    window.VakentoHeal?.report?.(error, { kind:"storage-save" });
+    alert("Niet opgeslagen: " + error.message);
+    return;
+  }
   render();
 }
 
@@ -201,7 +209,7 @@ function viewVandaag() {
   const inzet = data.inzet.filter((i) => i.day === today);
   const openFact = data.facturen.filter((f) => f.status === "open");
   const offertes = data.offertes.filter((o) => o.status === "verstuurd");
-  const openAmount = openFact.reduce((a, f) => a + Number(f.bedrag || 0), 0);
+  const openAmount = openFact.reduce((a, f) => a + invoiceBookCalc(f).incl, 0);
 
   const todayRows = inzet.length
     ? inzet.slice(0, 6).map((i) => {
@@ -301,9 +309,9 @@ function viewVandaag() {
 
 function viewGeldOverzicht() {
   const openFact = data.facturen.filter((f) => f.status === "open");
-  const openAmount = openFact.reduce((a, f) => a + Number(f.bedrag || 0), 0);
+  const openAmount = openFact.reduce((a, f) => a + invoiceBookCalc(f).incl, 0);
   const paid = data.facturen.filter((f) => f.status === "betaald");
-  const paidAmount = paid.reduce((a, f) => a + Number(f.bedrag || 0), 0);
+  const paidAmount = paid.reduce((a, f) => a + invoiceBookCalc(f).incl, 0);
 
   return `
     <div class="row">
@@ -374,6 +382,7 @@ function viewMeer() {
       <a class="simple-more-link" href="#/slim"><strong>Slim werken</strong><span>Werkbon, meerwerk en AI-hulp.</span></a>
       <a class="simple-more-link" href="#/brein"><strong>AI-assistent</strong><span>Vraag Vakento om hulp.</span></a>
       <a class="simple-more-link" href="#/boekhouding-plus"><strong>Boekhouding Plus</strong><span>Balans, resultaat, activa, periodiek en bankmatching.</span></a>
+      <a class="simple-more-link" href="#/rompslomp"><strong>Rompslomp importeren</strong><span>Neem je bestaande administratie mee.</span></a>
       <a class="simple-more-link" href="#/boekhouder"><strong>Mijn boekhouder</strong><span>RGS, UBL en compleet exportpakket voor je boekhouder.</span></a>
       <a class="simple-more-link" href="/app.html#bon"><strong>Bon scannen</strong><span>Open direct de camera en sla de bon op.</span></a>
       <a class="simple-more-link" href="/app.html#werkfoto"><strong>Werkfoto maken</strong><span>Zet een foto rechtstreeks in de juiste klusmap.</span></a>
@@ -481,7 +490,7 @@ function bookMoney(v) {
   return new Intl.NumberFormat(window.VakentoI18n?.locale || "nl-NL", { style: "currency", currency: "EUR" }).format(bookRound(v));
 }
 function invoiceBookCalc(f) {
-  const regels = (f.regels?.length ? f.regels : [{ tekst: f.titel, bedrag: f.bedrag, btw: f.btw || 21, btwVerlegd: f.btwVerlegd === true }])
+  const regels = (f.regels?.length ? f.regels : [{ tekst: f.titel, bedrag: f.bedrag, btw: f.btw ?? 21, btwVerlegd: f.btwVerlegd === true }])
     .map(r => {
       const btwVerlegd = r.btwVerlegd === true || r.btw === "verlegd";
       return {
@@ -1330,7 +1339,7 @@ function viewPapier(vasteSoort = "") {
           return `<article class="item"><strong>${f.nr}</strong><span>${f.titel} · ${euro(factuurCalc.incl)} · ${f.status}${btwLabel}</span>
           <div class="actions">
             <button class="btn btn-ghost" data-print="factuur|${f.id}">Briefpapier</button>
-            ${f.status === "open" ? `<button class="btn" data-betaald="${f.id}">Ontvangen</button><button class="btn btn-ghost" data-termijn="${f.id}">Termijn 40%</button>` : `<span class="ok">Betaald</span>`}
+            ${f.status === "open" ? `<button class="btn" data-betaald="${f.id}">Ontvangen</button>${!f.termijnGesplitst && f.factuurSoort !== "aanbetaling" && !data.facturen.some(x => x.termijnVan === f.id || x.nr === f.nr + "-T1") ? `<button class="btn btn-ghost" data-termijn="${f.id}">Termijn 40%</button>` : ""}` : `<span class="ok">Betaald</span>`}
           </div></article>`;
         }
         )
@@ -1842,6 +1851,10 @@ function bind(root) {
       dag,
     });
 
+    toast("Factuur opgeslagen");
+    persist();
+  });
+
   if (invoiceForm) {
     const soortEl = invoiceForm.elements.factuurSoort;
     const pctWrap = invoiceForm.querySelector("[data-aanbetaling-percentage]");
@@ -1883,10 +1896,6 @@ function bind(root) {
     updateAanbetalingPreview();
   }
 
-    toast("Factuur opgeslagen");
-    persist();
-  });
-
   root.querySelectorAll("[data-offerte-btw]").forEach((select) => {
     select.addEventListener("change", () => {
       const [offerteId, indexRaw] = String(select.dataset.offerteBtw || "").split("|");
@@ -1898,13 +1907,7 @@ function bind(root) {
       regel.btwVerlegd = btwKeuze === "verlegd";
       regel.btw = regel.btwVerlegd ? 0 : ([0, 9, 21].includes(Number(btwKeuze)) ? Number(btwKeuze) : 21);
 
-      // Nieuwe/open facturen van dezelfde klus bijwerken als ze al bestaan.
-      data.facturen
-        .filter((f) => f.klus && f.klus === offerte.klus && f.status === "open")
-        .forEach((f) => {
-          f.regels = offerte.regels.map((r) => ({ ...r }));
-          f.bedrag = som(f.regels);
-        });
+      // Offerte aanpassen verandert geen bestaande facturen.
 
       toast(regel.btwVerlegd ? "BTW aangepast naar verlegd" : "BTW aangepast naar " + regel.btw + "%");
       persist();
@@ -2050,6 +2053,9 @@ function bind(root) {
     const f = new FormData(e.target);
     const uren = Number(f.get("uren"));
     const klusId = f.get("klus");
+    if (!Number.isFinite(uren) || uren <= 0 || !data.klussen.some(k => String(k.id) === String(klusId))) {
+      return toast("Kies een bestaande klus en vul geldige uren in.");
+    }
     data.uren.push({
       id: "u" + Date.now(),
       person: f.get("person"),
@@ -2060,7 +2066,7 @@ function bind(root) {
       note: f.get("note"),
     });
     const k = klus(data, klusId);
-    k.kost += Math.round(uren * 55);
+    k.kost = Number(k.kost || 0) + Math.round(uren * 55);
     toast("Uren geboekt");
     persist();
   });
@@ -2102,6 +2108,11 @@ function bind(root) {
   root.querySelectorAll("[data-termijn]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const f = data.facturen.find((x) => x.id === btn.dataset.termijn);
+      if (!f || f.status !== "open" || f.factuurSoort === "aanbetaling" || f.termijnGesplitst ||
+          data.facturen.some(x => x.termijnVan === f.id || x.nr === f.nr + "-T1")) {
+        return toast("Deze factuur is al gesplitst of kan niet worden gesplitst.");
+      }
+      if (!confirm("Deze actie wijzigt het bestaande openstaande factuurbedrag. Alleen gebruiken voor nog niet verstuurde facturen. Doorgaan?")) return;
       const deel = Math.round(f.bedrag * 0.4 * 100) / 100;
       const factor = f.bedrag > 0 ? deel / f.bedrag : 0;
       const termijnRegels = (f.regels || []).map((r) => ({
@@ -2111,15 +2122,18 @@ function bind(root) {
       }));
       data.facturen.unshift({
         id: "f" + Date.now(),
-        nr: f.nr + "-T1",
+        nr: volgendeFactuurNummer(),
+        termijnVan: f.id,
+        factuurSoort: "aanbetaling",
         klant: f.klant,
         klus: f.klus || "",
         titel: "Termijn 40% · " + f.titel,
         bedrag: deel,
-        regels: termijnRegels.length ? termijnRegels : [{ tekst: "Termijn 40% · " + f.titel, bedrag: deel, btw: f.btw || 21, btwVerlegd: f.btwVerlegd === true }],
+        regels: termijnRegels.length ? termijnRegels : [{ tekst: "Termijn 40% · " + f.titel, bedrag: deel, btw: f.btw ?? 21, btwVerlegd: f.btwVerlegd === true }],
         status: "open",
         dag: iso(new Date()),
       });
+      f.termijnGesplitst = true;
       f.bedrag = Math.round((f.bedrag - deel) * 100) / 100;
       if (Array.isArray(f.regels) && f.regels.length) {
         f.regels = f.regels.map((r) => ({
@@ -2361,6 +2375,19 @@ function bind(root) {
   bindBelastingcontrole(root, { data, persist, toast });
   bindRittenFotos(root, { data, persist, toast });
   bindBetalingsherinneringen(root, { data, toast });
+  bindRompslomp(root, { toast, commitImport: async (imported, owner) => {
+    const user = await me();
+    if (!owner || !hasWorkspaceAccess(user) || String(user.id ?? user.user_id ?? "") !== owner || sessionStorage.getItem("vakento.uid") !== owner) throw new Error("Je sessie is veranderd. Niets opgeslagen.");
+    if (!location.hash.startsWith("#/rompslomp")) throw new Error("Open de import opnieuw. Niets opgeslagen.");
+    const staged = load();
+    const fields = { contacts:"klanten", invoices:"facturen", expenses:"inkoop", hours:"uren", products:"artikelen" };
+    const before = Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,staged[v].length]));
+    mergeImportedData(staged, imported);
+    const counts = Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,staged[v].length-before[k]]));
+    save(staged);
+    data = staged;
+    return counts;
+  } });
   const cloudBox = root.querySelector("[data-cloud-app]");
   if (cloudBox) mountCloud(cloudBox);
 }

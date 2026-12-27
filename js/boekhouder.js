@@ -1,4 +1,4 @@
-import { euro, klant } from './store.js?v=boekplus1';
+import { euro, klant } from './store.js?v=repair20261227';
 
 const RGS_VERSION = '3.8';
 const XAF_VERSION = '4.0.3';
@@ -47,12 +47,12 @@ function downloadBlob(blob,name){
 
 function yearOf(data){ data.boekhouder ||= {}; return Number(data.boekhouder.year || new Date().getFullYear()); }
 function linesOf(f){
-  const rows=f.regels?.length ? f.regels : [{tekst:f.titel,bedrag:f.bedrag,btw:f.btw ?? 21}];
-  return rows.map((r,i)=>({id:i+1,text:String(r.tekst||f.titel||'Werkzaamheden'),net:round(r.bedrag),vat:[0,9,21].includes(Number(r.btw))?Number(r.btw):21}));
+  const rows=f.regels?.length ? f.regels : [{tekst:f.titel,bedrag:f.bedrag,btw:f.btw ?? 21,btwVerlegd:f.btwVerlegd===true}];
+  return rows.map((r,i)=>{const shifted=r.btwVerlegd===true||r.btw==='verlegd';return {id:i+1,text:String(r.tekst||f.titel||'Werkzaamheden'),net:round(r.bedrag),vat:shifted?0:([0,9,21].includes(Number(r.btw))?Number(r.btw):21),shifted};});
 }
-function invoiceTotals(f){
+export function invoiceTotals(f){
   const lines=linesOf(f); const net=round(lines.reduce((s,r)=>s+r.net,0));
-  const vat=round(lines.reduce((s,r)=>s+r.net*r.vat/100,0));
+  const vat=round([9,21].reduce((s,rate)=>s+round(lines.filter(r=>r.vat===rate).reduce((a,r)=>a+r.net,0)*rate/100),0));
   return {lines,net,vat,gross:round(net+vat)};
 }
 function purchaseTotals(x){
@@ -84,7 +84,7 @@ function rgsJournal(data,year){
     const c=klant(data,f.klant), t=invoiceTotals(f), ref=f.nr||f.id, relation=c?.name||'';
     addEntry(rows,{journal:'Verkoop',date:f.dag,ref,description:f.titel,account:RGS.debtors,debit:t.gross,relation});
     t.lines.forEach(line=>addEntry(rows,{journal:'Verkoop',date:f.dag,ref,description:line.text,account:revenueRgs(line.vat),credit:line.net,relation}));
-    const vatMap={}; t.lines.forEach(line=>vatMap[line.vat]=round((vatMap[line.vat]||0)+line.net*line.vat/100));
+    const vatMap={}; t.lines.forEach(line=>vatMap[line.vat]=(vatMap[line.vat]||0)+line.net); Object.keys(vatMap).forEach(rate=>vatMap[rate]=round(vatMap[rate]*Number(rate)/100));
     Object.entries(vatMap).forEach(([rate,amount])=>{ if(amount) addEntry(rows,{journal:'Verkoop',date:f.dag,ref,description:'BTW '+rate+'%',account:outputVatRgs(rate),credit:amount,relation}); });
     if(f.status==='betaald'){
       const d=f.betaaldOp||f.dag;
@@ -128,10 +128,10 @@ function banks(data,year){ const rows=[['Datum','Omschrijving','Bedrag','Status'
 function assets(data){ const rows=[['Omschrijving','Aankoopdatum','Aanschafwaarde','Restwaarde','Afschrijving jaren']]; (data.activa||[]).forEach(a=>rows.push([a.name||'',a.date||'',num(a.amount),num(a.residual),num(a.years)])); return rows; }
 function audits(data,year){ const rows=[['Tijdstip','Actie','Detail']]; (data.auditLog||[]).filter(x=>String(x.at||'').startsWith(String(year))).forEach(x=>rows.push([x.at||'',x.action||'',x.detail||''])); return rows; }
 
-function ubl(data,f){
+export function ubl(data,f){
   const p=data.papier||{}, c=klant(data,f.klant)||{}, t=invoiceTotals(f), seller=data.firm||'Vakento gebruiker';
   const issue=f.dag||new Date().toISOString().slice(0,10), due=new Date(issue+'T12:00:00'); due.setDate(due.getDate()+30);
-  const tax={}; t.lines.forEach(l=>{ tax[l.vat] ||= {net:0,vat:0}; tax[l.vat].net=round(tax[l.vat].net+l.net); tax[l.vat].vat=round(tax[l.vat].vat+l.net*l.vat/100); });
+  const tax={}; t.lines.forEach(l=>{ const category=l.shifted?'AE':l.vat===0?'Z':'S'; const key=category+'-'+l.vat; tax[key] ||= {category,rate:l.vat,net:0,vat:0}; tax[key].net=round(tax[key].net+l.net); }); Object.values(tax).forEach(x=>x.vat=round(x.net*x.rate/100));
   let s="<?xml version='1.0' encoding='UTF-8'?><Invoice xmlns='urn:oasis:names:specification:ubl:schema:xsd:Invoice-2' xmlns:cac='urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2' xmlns:cbc='urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2'>";
   s+='<cbc:UBLVersionID>2.1</cbc:UBLVersionID><cbc:ID>'+xml(f.nr||f.id)+'</cbc:ID><cbc:IssueDate>'+xml(issue)+'</cbc:IssueDate><cbc:DueDate>'+due.toISOString().slice(0,10)+'</cbc:DueDate><cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>';
   s+='<cac:AccountingSupplierParty><cac:Party><cac:PartyName><cbc:Name>'+xml(seller)+'</cbc:Name></cac:PartyName>';
@@ -142,9 +142,9 @@ function ubl(data,f){
   s+='<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>'+xml(c.name||c.naam||'Klant')+'</cbc:Name></cac:PartyName><cac:PostalAddress>'+(c.adres?'<cbc:StreetName>'+xml(c.adres)+'</cbc:StreetName>':'')+(c.postcode?'<cbc:PostalZone>'+xml(c.postcode)+'</cbc:PostalZone>':'')+(c.plaats?'<cbc:CityName>'+xml(c.plaats)+'</cbc:CityName>':'')+'<cac:Country><cbc:IdentificationCode>'+xml(c.land||'NL')+'</cbc:IdentificationCode></cac:Country></cac:PostalAddress><cac:PartyLegalEntity><cbc:RegistrationName>'+xml(c.name||c.naam||'Klant')+'</cbc:RegistrationName></cac:PartyLegalEntity></cac:Party></cac:AccountingCustomerParty>';
   if(p.iban) s+='<cac:PaymentMeans><cbc:PaymentMeansCode>30</cbc:PaymentMeansCode><cbc:PaymentID>'+xml(f.nr||f.id)+'</cbc:PaymentID><cac:PayeeFinancialAccount><cbc:ID>'+xml(p.iban)+'</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans>';
   s+='<cac:TaxTotal><cbc:TaxAmount currencyID="EUR">'+t.vat.toFixed(2)+'</cbc:TaxAmount>';
-  Object.entries(tax).forEach(([rate,x])=>{ s+='<cac:TaxSubtotal><cbc:TaxableAmount currencyID="EUR">'+x.net.toFixed(2)+'</cbc:TaxableAmount><cbc:TaxAmount currencyID="EUR">'+x.vat.toFixed(2)+'</cbc:TaxAmount><cac:TaxCategory><cbc:ID>'+(Number(rate)===0?'Z':'S')+'</cbc:ID><cbc:Percent>'+Number(rate).toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal>'; });
+  Object.values(tax).forEach(x=>{ s+='<cac:TaxSubtotal><cbc:TaxableAmount currencyID="EUR">'+x.net.toFixed(2)+'</cbc:TaxableAmount><cbc:TaxAmount currencyID="EUR">'+x.vat.toFixed(2)+'</cbc:TaxAmount><cac:TaxCategory><cbc:ID>'+x.category+'</cbc:ID><cbc:Percent>'+x.rate.toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal>'; });
   s+='</cac:TaxTotal><cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="EUR">'+t.net.toFixed(2)+'</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="EUR">'+t.net.toFixed(2)+'</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="EUR">'+t.gross.toFixed(2)+'</cbc:TaxInclusiveAmount><cbc:PayableAmount currencyID="EUR">'+t.gross.toFixed(2)+'</cbc:PayableAmount></cac:LegalMonetaryTotal>';
-  t.lines.forEach(l=>{ s+='<cac:InvoiceLine><cbc:ID>'+l.id+'</cbc:ID><cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:LineExtensionAmount><cac:Item><cbc:Name>'+xml(l.text)+'</cbc:Name><cac:ClassifiedTaxCategory><cbc:ID>'+(l.vat===0?'Z':'S')+'</cbc:ID><cbc:Percent>'+l.vat.toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:PriceAmount><cbc:BaseQuantity unitCode="C62">1</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>'; });
+  t.lines.forEach(l=>{ s+='<cac:InvoiceLine><cbc:ID>'+l.id+'</cbc:ID><cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:LineExtensionAmount><cac:Item><cbc:Name>'+xml(l.text)+'</cbc:Name><cac:ClassifiedTaxCategory><cbc:ID>'+(l.shifted?'AE':l.vat===0?'Z':'S')+'</cbc:ID><cbc:Percent>'+l.vat.toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:PriceAmount><cbc:BaseQuantity unitCode="C62">1</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>'; });
   return s+'</Invoice>';
 }
 

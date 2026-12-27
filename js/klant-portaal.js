@@ -1,5 +1,5 @@
-import { load, klant, person, euro } from "./store.js?v=open1";
-import { papierVan, esc } from "./papier.js?v=open1";
+import { load, klant, person, euro } from "./store.js?v=repair20261227";
+import { papierVan, esc } from "./papier.js?v=repair20261227";
 
 const STAPPEN = [
   { id: "offerte", label: "Offerte" },

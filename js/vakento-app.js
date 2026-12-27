@@ -1,13 +1,22 @@
-import { api, me, logout } from "./api.js";
+import { api, me, hasWorkspaceAccess, clearSessionIdentity, setSessionIdentity } from "./api.js?v=repair20261227";
 
 const $ = (s, r = document) => r.querySelector(s);
 const user = await me();
 
-if (!user?.email || !user?.paid) {
-  location.replace("/account.html");
+if (!hasWorkspaceAccess(user)) {
+  try { clearSessionIdentity(); } catch (_) {}
+  if (user.sessionUnavailable || user.paid) {
+    document.body.replaceChildren();
+    const message = document.createElement("p");
+    message.textContent = "Vakento kan je sessie niet controleren. Probeer de app later opnieuw te openen. Je administratie is niet gewijzigd.";
+    document.body.append(message);
+  } else {
+    location.replace("/account.html");
+  }
 } else {
-  $("[data-app-user]").textContent = user.name || user.email || "Vakento";
-}
+setSessionIdentity(user);
+$("[data-app-user]").textContent = user.name || user.email || "Vakento";
+const recentKey = "vakento.app.recent." + String(user.id);
 
 const planName = "Pro";
 $("[data-plan-name]") && ($("[data-plan-name]").textContent = planName);
@@ -202,17 +211,48 @@ function showPreview(file, el) {
     el.innerHTML = `<div class="file-card"><strong>${file.name}</strong><br><small>Bestand geselecteerd</small></div>`;
   }
 }
+function readRecent() {
+  const value = JSON.parse(localStorage.getItem(recentKey) || "[]");
+  if (!Array.isArray(value)) throw new Error("Recente bestanden zijn onleesbaar.");
+  return value;
+}
 function addRecent(title, path) {
-  const items = JSON.parse(localStorage.getItem("vakento.app.recent") || "[]");
-  items.unshift({ title, path, when: new Date().toISOString() });
-  localStorage.setItem("vakento.app.recent", JSON.stringify(items.slice(0, 8)));
-  renderRecent();
+  try {
+    const items = readRecent();
+    items.unshift({ title, path, when: new Date().toISOString() });
+    localStorage.setItem(recentKey, JSON.stringify(items.slice(0, 8)));
+    renderRecent();
+  } catch (error) {
+    window.VakentoHeal?.report?.(error, { kind:"recent-storage" });
+  }
 }
 function renderRecent() {
   const root = $("[data-recent]");
   if (!root) return;
-  const items = JSON.parse(localStorage.getItem("vakento.app.recent") || "[]");
-  root.innerHTML = items.length ? items.map((x) => `<div class="app-recent-item"><strong>${x.title}</strong><small>${new Date(x.when).toLocaleString("nl-NL")} · ${x.path}</small></div>`).join("") : '<p class="muted">Nog niets opgeslagen via deze telefoon.</p>';
+  let items;
+  try { items = readRecent(); }
+  catch (error) {
+    window.VakentoHeal?.report?.(error, { kind:"recent-storage" });
+    root.textContent = "Recente bestanden konden niet worden gelezen. De oorspronkelijke gegevens zijn behouden.";
+    return;
+  }
+  root.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "Nog niets opgeslagen via deze telefoon.";
+    root.append(empty);
+  }
+  for (const x of items) {
+    const row = document.createElement("div");
+    row.className = "app-recent-item";
+    const title = document.createElement("strong");
+    title.textContent = String(x?.title || "");
+    const detail = document.createElement("small");
+    detail.textContent = new Date(x?.when).toLocaleString("nl-NL") + " · " + String(x?.path || "");
+    row.append(title, detail);
+    root.append(row);
+  }
 }
 renderRecent();
 
@@ -407,8 +447,7 @@ async function saveReceipt(file, extra = {}, automatic = false) {
 
   // Spiegel de gescande bon ook naar de lokale Vakento-boekhouding.
   try {
-    const uid = sessionStorage.getItem("vakento.uid") || "";
-    const key = uid ? "vakento.v3." + uid : "vakento.v3";
+    const key = "vakento.v3." + String(user.id);
     const raw = localStorage.getItem(key);
     const local = raw ? JSON.parse(raw) : null;
     if (local) {
@@ -530,3 +569,5 @@ $("[data-share-books]")?.addEventListener("click", async () => {
   }
 });
 
+
+}

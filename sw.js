@@ -1,5 +1,5 @@
 // Vakento PWA: alleen openbare, statische appbestanden offline opslaan.
-const CACHE = "vakento-static-v17-privacy";
+const CACHE = "vakento-static-v18-repair";
 const STATIC = new Set([
   "/css/vakento.css",
   "/css/vakento-app.css",

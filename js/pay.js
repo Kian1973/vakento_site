@@ -1,4 +1,4 @@
-import { api, euro, gb, me } from "./api.js";
+import { api, euro, gb, me, hasWorkspaceAccess } from "./api.js?v=repair20261227";
 
 function $(s) {
   return document.querySelector(s);
@@ -18,7 +18,6 @@ function dag(iso) {
 function wisLokaal(uid) {
   try {
     if (uid) localStorage.removeItem("vakento.v3." + uid);
-    localStorage.removeItem("vakento.v3");
     sessionStorage.removeItem("vakento.uid");
     sessionStorage.removeItem("vakento.firm");
   } catch (_) {}
@@ -31,11 +30,10 @@ async function pay(sku) {
 
 async function afterAuth() {
   const user = await me();
-  if (user.paid) {
-    location.replace("werk.html");
-    return;
-  }
-  location.replace("/#inloggen");
+  if (user.sessionUnavailable) throw new Error("Inloggen kon niet worden gecontroleerd. De server is tijdelijk niet bereikbaar.");
+  if (!user.email) throw new Error("De sessie is niet bevestigd. Probeer opnieuw in te loggen.");
+  if (user.paid && !hasWorkspaceAccess(user)) throw new Error("Je gebruikers-ID ontbreekt. Neem contact op met Vakento.");
+  location.replace(user.paid ? "/werk.html" : "/account.html");
 }
 
 async function trackRegistrationConversion() {
@@ -140,6 +138,7 @@ if (box || loginView || accountView) {
     if (loginView) loginView.hidden = false;
     if (accountView) accountView.hidden = true;
     if (box) box.innerHTML = "<p class='muted'>Nog niet ingelogd.</p>";
+    if (user.sessionUnavailable) showErr($("[data-login] [data-err]"), "De server is tijdelijk niet bereikbaar. Probeer het later opnieuw.");
   } else {
     if (loginView) loginView.hidden = true;
     if (accountView) accountView.hidden = false;
@@ -150,7 +149,7 @@ if (box || loginView || accountView) {
         ? "Betaald tot " + dag(user.paidUntil)
         : "Gestopt";
     box.innerHTML = `
-      <p><strong>${user.name}</strong> · ${user.email}</p>
+      <p><strong data-account-name></strong> · <span data-account-email></span></p>
       <p class="${user.paid ? "ok" : "warn"}">${stand}</p>
       <p>Cloud: ${gb(user.usedBytes)} GB van ${gb(user.quotaBytes)} GB (${user.freeGb} GB in het pakket + ${user.extraGb} GB extra)</p>
       <div class="bar"><i style="width:${pct}%"></i></div>
@@ -159,6 +158,8 @@ if (box || loginView || accountView) {
       ${user.admin ? '<p><a class="btn" href="admin.html">Admin: alles zien</a></p>' : ""}
       <p><a class="btn btn-ghost" href="/logout.html?v=2">Uitloggen</a></p>
       ${user.admin ? "" : '<p><button class="btn btn-ghost" type="button" data-stop>Stoppen en account wissen</button></p>'}`;
+    box.querySelector("[data-account-name]").textContent = user.name || "";
+    box.querySelector("[data-account-email]").textContent = user.email || "";
     box.querySelector("[data-buy-now]")?.addEventListener("click", async () => {
       try {
         await pay("werkplaats");

@@ -27,8 +27,8 @@ function send(res, status, body) {
 }
 
 function safeUserId(user) {
-  const id = String(user?.id || user?.user_id || "").replace(/[^a-zA-Z0-9_-]/g, "");
-  return id || "";
+  const id = String(user?.id ?? user?.user_id ?? "");
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : "";
 }
 
 function safeBatch(value) {
@@ -58,24 +58,36 @@ async function readJson(req, limit = 2 * 1024 * 1024) {
   return raw ? JSON.parse(raw) : {};
 }
 
-async function writeRawFile(req, target, declaredSize = 0) {
-  if (declaredSize > MAX_FILE) throw new Error("Bestand is groter dan 50 MB.");
+async function readRawFile(req, declaredSize) {
+  if (!Number.isSafeInteger(declaredSize) || declaredSize < 0 || declaredSize > MAX_FILE) throw new Error("Ongeldige bestandsgrootte.");
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > MAX_FILE) throw new Error("Bestand is groter dan 50 MB.");
+    if (total > MAX_FILE) throw new Error("Bestand is groter dan de toegestane bestandsgrootte.");
     chunks.push(chunk);
   }
-  await fs.writeFile(target, Buffer.concat(chunks), { mode: 0o600 });
-  return total;
+  if (declaredSize && total !== declaredSize) throw new Error("Bestandsgrootte komt niet overeen.");
+  return Buffer.concat(chunks);
+}
+
+// Serialize mutations for a batch within this server process.
+const batchLocks = new Map();
+async function withBatchLock(dir, operation) {
+  const prior = batchLocks.get(dir) || Promise.resolve();
+  let release;
+  const current = new Promise(resolve => { release = resolve; });
+  batchLocks.set(dir, current);
+  await prior;
+  try { return await operation(); }
+  finally { release(); if (batchLocks.get(dir) === current) batchLocks.delete(dir); }
 }
 
 async function listBatch(dir) {
   let names = [];
   try { names = await fs.readdir(dir); } catch { return []; }
   const out = [];
-  for (const name of names) {
+  for (const name of names.sort()) {
     if (name.startsWith(".")) continue;
     const full = path.join(dir, name);
     const stat = await fs.stat(full).catch(() => null);
@@ -84,34 +96,35 @@ async function listBatch(dir) {
   return out;
 }
 
-function splitCsvLine(line, delimiter) {
-  const out = [];
-  let cur = "";
-  let quote = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (quote && line[i + 1] === '"') { cur += '"'; i++; }
-      else quote = !quote;
-    } else if (ch === delimiter && !quote) {
-      out.push(cur); cur = "";
-    } else cur += ch;
-  }
-  out.push(cur);
-  return out.map((x) => x.trim());
-}
-
 function parseCsvText(text) {
-  const clean = String(text || "").replace(/^\uFEFF/, "").replace(/\r/g, "");
-  const lines = clean.split("\n").filter((x) => x.trim());
-  if (!lines.length) return [];
-  const delimiter = (lines[0].match(/;/g) || []).length >= (lines[0].match(/,/g) || []).length ? ";" : ",";
-  const headers = splitCsvLine(lines[0], delimiter).map(normalizeHeader);
-  return lines.slice(1).map((line) => {
-    const vals = splitCsvLine(line, delimiter);
-    const obj = {};
-    headers.forEach((h, i) => obj[h] = vals[i] ?? "");
-    return obj;
+  const clean = String(text || "").replace(/^\uFEFF/, "");
+  const header = clean.split(/\r?\n/, 1)[0];
+  const delimiter = (header.match(/;/g) || []).length >= (header.match(/,/g) || []).length ? ";" : ",";
+  const records = [];
+  let row = [], cell = "", quote = false;
+  function finish() {
+    row.push(cell.trim());
+    if (row.some(Boolean)) records.push(row);
+    row = []; cell = "";
+  }
+  for (let i=0; i<clean.length; i++) {
+    const ch = clean[i];
+    if (ch === '"') {
+      if (quote && clean[i+1] === '"') { cell += '"'; i++; }
+      else quote = !quote;
+    } else if (ch === delimiter && !quote) { row.push(cell.trim()); cell = ""; }
+    else if ((ch === "\r" || ch === "\n") && !quote) {
+      if (ch === "\r" && clean[i+1] === "\n") i++;
+      finish();
+    } else cell += ch;
+  }
+  if (quote) throw new Error("CSV bevat een onafgesloten aanhalingsteken.");
+  if (row.length || cell) finish();
+  if (!records.length) return [];
+  const headers = records.shift().map(normalizeHeader);
+  return records.map(vals => {
+    if (vals.length !== headers.length) throw new Error("CSV bevat een afwijkend aantal kolommen.");
+    return Object.fromEntries(headers.map((h,i) => [h, vals[i] ?? ""]));
   });
 }
 
@@ -186,27 +199,69 @@ function normalizeContact(row, index) {
   };
 }
 
+const roundMoney = n => Math.round((n + Number.EPSILON) * 100) / 100;
+
+// Never guess a VAT rate where the original amounts are ambiguous.
+function readMoney(raw) {
+  if (raw === "") return null;
+  let normalized = String(raw).trim().replace(/[€\s]/g, "");
+  if (normalized.includes(",") && normalized.includes(".")) {
+    if (normalized.lastIndexOf(",") > normalized.lastIndexOf(".")) normalized = normalized.replace(/\./g, "").replace(",", ".");
+    else normalized = normalized.replace(/,/g, "");
+  } else normalized = normalized.replace(",", ".");
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(normalized)) throw new Error("ongeldig geldbedrag");
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) throw new Error("ongeldig geldbedrag");
+  return roundMoney(parsed);
+}
+function explicitRate(row) {
+  const raw = value(row,"btw_percentage","btw_tarief","btw_pct").toLowerCase().replace(/%/g,"").trim();
+  if (!raw) return null;
+  if (/verlegd|reverse.?charge/.test(raw)) return "verlegd";
+  const rate = Number(raw.replace(",","."));
+  if (![0,9,21].includes(rate)) throw new Error("onbekend of gemengd btw-tarief");
+  return rate;
+}
+function invoiceAmounts(row) {
+  let gross = readMoney(value(row,"totaal_incl_btw","totaal","bedrag_incl_btw","bedrag"));
+  let net = readMoney(value(row,"totaal_excl_btw","bedrag_excl_btw"));
+  let vat = readMoney(value(row,"btw_bedrag","btw"));
+  let rate = explicitRate(row);
+  if (gross === null && net === null) throw new Error("factuurbedrag ontbreekt");
+  if (rate === null) {
+    if (net === null && vat !== null && gross !== null) net = roundMoney(gross-vat);
+    if (vat === null && gross !== null && net !== null) vat = roundMoney(gross-net);
+    if (net === null || vat === null || net === 0) throw new Error("btw-tarief niet vast te stellen");
+    const compatible = [0,9,21].filter(r => roundMoney(net*r/100) === vat);
+    if (compatible.length !== 1) throw new Error("btw-tarief niet eenduidig of gemengd");
+    rate = compatible[0];
+  }
+  const numericRate = rate === "verlegd" ? 0 : rate;
+  if (net === null) net = vat !== null ? roundMoney(gross-vat) : roundMoney(gross/(1+numericRate/100));
+  const calculatedVat = roundMoney(net*numericRate/100);
+  if (vat !== null && vat !== calculatedVat) throw new Error("btw-bedrag wijkt af; controleer originele factuur");
+  vat = calculatedVat;
+  const calculatedGross = roundMoney(net+vat);
+  if (gross !== null && gross !== calculatedGross) throw new Error("factuurtotaal wijkt af; controleer originele factuur");
+  return { net, vat, gross:calculatedGross, rate };
+}
+function isPaid(raw) {
+  return /^(betaald|paid|voldaan|volledig betaald|fully paid)$/.test(String(raw).trim().toLowerCase());
+}
 function normalizeInvoice(row, index) {
   const nr = value(row,"factuurnummer","factuurnr","nummer","invoice_number");
-  const amountIncl = money(value(row,"totaal_incl_btw","totaal","bedrag_incl_btw","bedrag"));
-  const vat = money(value(row,"btw_bedrag","btw"));
-  const amountEx = money(value(row,"totaal_excl_btw","bedrag_excl_btw")) || Math.max(0, amountIncl - vat);
-  if (!nr && !amountIncl && !amountEx) return null;
-  const statusRaw = value(row,"status","betaalstatus").toLowerCase();
-  const status = /betaald|paid|voldaan/.test(statusRaw) ? "betaald" : "open";
-  const rate = Number(value(row,"btw_percentage","btw_tarief","btw_pct")) || (vat && amountEx ? Math.round(vat / amountEx * 100) : 21);
+  if (!nr) throw new Error("factuurnummer ontbreekt");
+  const { net, gross, rate } = invoiceAmounts(row);
+  const title = value(row,"omschrijving","onderwerp","titel") || "Rompslomp factuur";
   return {
-    id: "romp-f-" + crypto.createHash("sha1").update((nr || index) + "|" + value(row,"datum","factuurdatum")).digest("hex").slice(0,12),
-    nr: nr || "ROMP-" + (index + 1),
-    klantNaam: value(row,"klant","klantnaam","relatie","debiteur"),
-    titel: value(row,"omschrijving","onderwerp","titel") || "Rompslomp factuur",
-    bedrag: amountEx || amountIncl,
-    regels: [{ tekst: value(row,"omschrijving","titel") || "Rompslomp factuur", bedrag: amountEx || amountIncl, btw: [0,9,21].includes(rate) ? rate : 21 }],
-    status,
+    id: "romp-f-" + crypto.createHash("sha1").update(nr + "|" + value(row,"datum","factuurdatum")).digest("hex").slice(0,12),
+    nr, klantNaam: value(row,"klant","klantnaam","relatie","debiteur"),
+    titel:title, bedrag:net, btw:rate,
+    regels: [{ tekst:title, bedrag:net, btw:rate }],
+    status:isPaid(value(row,"status","betaalstatus")) ? "betaald" : "open",
     dag: dateIso(value(row,"datum","factuurdatum","date")),
     betaaldOp: dateIso(value(row,"betaald_op","betaaldatum")),
-    bedragInclBtw: amountIncl,
-    bron: "rompslomp",
+    bedragInclBtw:gross, bron:"rompslomp",
   };
 }
 
@@ -214,7 +269,8 @@ function normalizeExpense(row, index) {
   const gross = money(value(row,"totaal_incl_btw","totaal","bedrag","bedrag_incl_btw"));
   const net = money(value(row,"bedrag_excl_btw","totaal_excl_btw"));
   const vat = money(value(row,"btw_bedrag","btw"));
-  const rate = Number(value(row,"btw_percentage","btw_tarief","btw_pct")) || (vat && net ? Math.round(vat / net * 100) : null);
+  const specified = value(row,"btw_percentage","btw_tarief","btw_pct");
+  const rate = specified !== "" ? explicitRate(row) : (vat && net ? Math.round(vat / net * 100) : null);
   if (!gross && !net) return null;
   return {
     id: "romp-i-" + crypto.createHash("sha1").update(value(row,"leverancier") + "|" + value(row,"datum") + "|" + gross + "|" + index).digest("hex").slice(0,12),
@@ -228,14 +284,14 @@ function normalizeExpense(row, index) {
     btw: [0,9,21].includes(rate) ? rate : null,
     btwAftrekbaar: null,
     categorie: "",
-    status: /open/.test(value(row,"status").toLowerCase()) ? "open" : "betaald",
+    status: isPaid(value(row,"status","betaalstatus")) ? "betaald" : "open",
     bron: "rompslomp",
   };
 }
 
 function normalizeHour(row, index) {
   const hours = Number(String(value(row,"uren","aantal_uren","hours") || "0").replace(",", "."));
-  if (!hours) return null;
+  if (!Number.isFinite(hours) || hours <= 0) return null;
   return {
     id: "romp-u-" + crypto.createHash("sha1").update(value(row,"datum") + "|" + value(row,"klant","klus","project") + "|" + hours + "|" + index).digest("hex").slice(0,12),
     day: dateIso(value(row,"datum","date")),
@@ -256,7 +312,7 @@ function normalizeProduct(row, index) {
     naam: name,
     eenheid: value(row,"eenheid","unit") || "st",
     prijs: money(value(row,"prijs","verkoopprijs","bedrag")),
-    btw: Number(value(row,"btw","btw_percentage","btw_tarief")) || 21,
+    btw: value(row,"btw","btw_percentage","btw_tarief") === "" ? 21 : Number(value(row,"btw","btw_percentage","btw_tarief").replace("%","").trim()),
     leverancier: value(row,"leverancier"),
     bron: "rompslomp",
   };
@@ -307,7 +363,8 @@ async function collectData(dir) {
       warnings.push(file.name + ": ZIP wordt als origineel archief bewaard; losse bestanden in ZIP worden in deze eerste versie niet automatisch uitgepakt.");
       continue;
     }
-    const rows = await rowsFromFile(file);
+    let rows;
+    try { rows = await rowsFromFile(file); } catch (error) { warnings.push(file.name + ": " + error.message); continue; }
     if (!rows.length) {
       warnings.push(file.name + ": geen leesbare rijen gevonden. Voor oude .xls/.xlsx bestanden moet op de VPS het npm-pakket 'xlsx' zijn geïnstalleerd.");
       continue;
@@ -318,6 +375,7 @@ async function collectData(dir) {
       continue;
     }
     rows.forEach((row, i) => {
+      try {
       const item = kind === "contacts" ? normalizeContact(row,i)
         : kind === "invoices" ? normalizeInvoice(row,i)
         : kind === "expenses" ? normalizeExpense(row,i)
@@ -325,6 +383,8 @@ async function collectData(dir) {
         : kind === "products" ? normalizeProduct(row,i)
         : null;
       if (item) data[kind].push(item);
+      else warnings.push(file.name + " rij " + (i+2) + ": onvolledige rij; niet geïmporteerd.");
+      } catch (error) { warnings.push(file.name + " rij " + (i+2) + ": " + error.message + "; niet geïmporteerd."); }
     });
   }
   return { files, data, warnings };
@@ -402,18 +462,28 @@ export async function handleRompslompImport(req, res, ctx = {}) {
       const batch = safeBatch(url.searchParams.get("batch"));
       const name = safeName(url.searchParams.get("naam"));
       const ext = path.extname(name).toLowerCase();
-      if (!batch || !ALLOWED_EXT.has(ext)) { send(res, 400, { error:"Ongeldig bestand of importnummer." }); return true; }
+      if (!batch || name.startsWith(".") || !ALLOWED_EXT.has(ext)) { send(res, 400, { error:"Ongeldig bestand of importnummer." }); return true; }
 
       const dir = batchDir(userId, batch);
       await fs.mkdir(dir, { recursive:true, mode:0o700 });
-      const existing = await listBatch(dir);
-      const used = existing.reduce((n,x)=>n+x.bytes,0);
-      const declared = Number(req.headers["x-file-size"] || 0);
-      if (used + declared > MAX_BATCH) { send(res, 413, { error:"Deze import is groter dan 250 MB." }); return true; }
-
-      const target = path.join(dir, name);
-      const bytes = await writeRawFile(req, target, declared);
-      send(res, 200, { ok:true, batch, name, bytes });
+      await withBatchLock(dir, async () => {
+        const payload = await readRawFile(req, Number(req.headers["x-file-size"] || 0));
+        const existing = await listBatch(dir);
+        const previous = existing.find(file => file.name === name);
+        if (previous) {
+          if (!(await fs.readFile(previous.full)).equals(payload)) {
+            send(res, 409, {error:"Er bestaat al een ander bestand met deze naam in de import. Geef het een unieke naam."});
+            return;
+          }
+          send(res, 200, {ok:true,batch,name,bytes:payload.length});
+          return;
+        }
+        const used = existing.reduce((n,x)=>n+x.bytes,0);
+        if (used + payload.length > MAX_BATCH) { send(res, 413, {error:"Deze import overschrijdt de batchlimiet."}); return; }
+        await fs.writeFile(path.join(dir,name),payload,{mode:0o600,flag:"wx"});
+        await fs.rm(path.join(dir,".analysis.json"),{force:true});
+        send(res, 200, {ok:true,batch,name,bytes:payload.length});
+      });
       return true;
     }
 
@@ -422,9 +492,11 @@ export async function handleRompslompImport(req, res, ctx = {}) {
       const batch = safeBatch(body.batch);
       if (!batch) { send(res, 400, { error:"Ongeldig importnummer." }); return true; }
       const dir = batchDir(userId, batch);
-      const result = await analyse(dir);
-      await fs.writeFile(path.join(dir, ".analysis.json"), JSON.stringify(result), { mode:0o600 });
-      send(res, 200, { batch, summary:result.summary, duplicates:result.duplicates, warnings:result.warnings });
+      await withBatchLock(dir, async () => {
+        const result = await analyse(dir);
+        await fs.writeFile(path.join(dir, ".analysis.json"), JSON.stringify(result), { mode:0o600 });
+        send(res, 200, { batch, summary:result.summary, duplicates:result.duplicates, warnings:result.warnings });
+      });
       return true;
     }
 
@@ -435,9 +507,12 @@ export async function handleRompslompImport(req, res, ctx = {}) {
         send(res, 400, { error:"Veilige import vereist overwriteExisting=false." }); return true;
       }
       const dir = batchDir(userId, batch);
-      let result;
-      try { result = JSON.parse(await fs.readFile(path.join(dir, ".analysis.json"), "utf8")); }
-      catch { result = await analyse(dir); }
+      await withBatchLock(dir, async () => {
+      let previous;
+      try { previous = JSON.parse(await fs.readFile(path.join(dir, ".analysis.json"), "utf8")); }
+      catch { send(res, 409, {error:"Analyseer de bestanden eerst opnieuw."}); return; }
+      const result = await analyse(dir);
+      if (JSON.stringify(result) !== JSON.stringify(previous)) { send(res, 409, {error:"De importgegevens zijn gewijzigd. Analyseer de bestanden opnieuw."}); return; }
 
       if (body.archiveOriginals !== false) await archiveOriginals(dir);
 
@@ -456,6 +531,7 @@ export async function handleRompslompImport(req, res, ctx = {}) {
         message:"Analyse voltooid. De gegevens zijn veilig klaargezet om in Vakento samen te voegen.",
         summary:result.summary,
         data:result.normalized,
+      });
       });
       return true;
     }

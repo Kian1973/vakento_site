@@ -24,4 +24,4 @@ else
   echo "Voor de volledige test: zet VAKENTO_TEST_EMAIL, VAKENTO_TEST_PASSWORD en VAKENTO_ALLOW_WRITE_TESTS=1."
 fi
 
-npx playwright test "$@"
+npx playwright test --grep-invert @ci "$@"

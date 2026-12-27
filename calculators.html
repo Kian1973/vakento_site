@@ -249,16 +249,23 @@
     });
   });
   updateScreen();
-  Promise.all([
-    fetch("/api/me",{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}),
-    fetch("/api/public-calculators/status",{credentials:"same-origin",cache:"no-store"}).then(function(r){if(!r.ok) throw Error("quota unavailable");return r.json();})
-  ]).then(function(results){
-    member=!!(results[0] && results[0].paid===true);
-    if (!results[1] || !Number.isInteger(results[1].used)) throw Error("Invalid quota");
-    used=results[1].used;ready=true;updateScreen();
-  }).catch(function(){
-    counter.textContent="Gratis berekeningen tijdelijk niet beschikbaar. Probeer later opnieuw.";
-  });
+  // Leden hebben geen gratis quotum nodig: een storing van de aparte
+  // quotumservice mag een bevestigde betaalde sessie niet blokkeren.
+  fetch("/api/me",{credentials:"same-origin",cache:"no-store"})
+    .then(function(r){return r.ok?r.json():null;}).catch(function(){return null;})
+    .then(async function(user) {
+      member=!!(user && user.paid===true);
+      if (member) { ready=true; updateScreen(); return; }
+      var response=await fetch("/api/public-calculators/status",{credentials:"same-origin",cache:"no-store"});
+      if(!response.ok) throw Error("quota unavailable");
+      var quota=await response.json();
+      if (!quota || !Number.isInteger(quota.used) || quota.used < 0 || quota.used > LIMIT ||
+          (quota.limit != null && quota.limit !== LIMIT)) throw Error("Invalid quota");
+      used=quota.used;ready=true;updateScreen();
+    }).catch(function(){
+      counter.textContent="Gratis berekeningen tijdelijk niet beschikbaar. Probeer later opnieuw.";
+    });
+
 })();
 </script>
 </body>

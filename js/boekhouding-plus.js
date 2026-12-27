@@ -1,4 +1,4 @@
-import { euro, klant, iso } from "./store.js?v=boekplus1";
+import { euro, klant, iso } from "./store.js?v=repair20261227";
 
 const n = (v) => {
   const x = Number(String(v ?? "").replace(",", "."));
@@ -8,11 +8,11 @@ const round = (v) => Math.round((n(v) + Number.EPSILON) * 100) / 100;
 const esc = (v) => String(v ?? "")
   .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 
-function invoiceCalc(f) {
-  const rows = (f.regels?.length ? f.regels : [{ bedrag:f.bedrag, btw:f.btw ?? 21 }])
-    .map(r => ({ amount:n(r.bedrag), vat:[0,9,21].includes(Number(r.btw)) ? Number(r.btw) : 21 }));
+export function invoiceCalc(f) {
+  const rows = (f.regels?.length ? f.regels : [{ bedrag:f.bedrag, btw:f.btw ?? 21, btwVerlegd:f.btwVerlegd === true }])
+    .map(r => ({ amount:n(r.bedrag), vat:r.btwVerlegd === true || r.btw === "verlegd" ? 0 : ([0,9,21].includes(Number(r.btw)) ? Number(r.btw) : 21) }));
   const ex = round(rows.reduce((s,r)=>s+r.amount,0));
-  const vat = round(rows.reduce((s,r)=>s+r.amount*r.vat/100,0));
+  const vat = round([9,21].reduce((s,rate)=>s+round(rows.filter(r=>r.vat===rate).reduce((a,r)=>a+r.amount,0)*rate/100),0));
   return { ex, vat, gross:round(ex+vat) };
 }
 

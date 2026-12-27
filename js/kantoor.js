@@ -1,4 +1,5 @@
-import { euro, klant, klus, person, roster, iso } from "./store.js?v=open1";
+import { euro, klant, klus, person, roster, iso } from "./store.js?v=repair20261227";
+import { invoiceTotals } from "./boekhouder.js?v=repair20261227";
 import { verrijkMetServer } from "./brein.js";
 import { LEVERANCIERS, alleArtikelen } from "./leveranciers.js?v=lev2";
 
@@ -48,7 +49,7 @@ export function viewStam(data) {
     <div class="list">
       ${data.artikelen
         .map(
-          (a) => `<article class="item"><strong>${a.naam}</strong><span>${a.eenheid} · ${euro(a.prijs)} · ${Number(a.btw || 21)}% btw${a.leverancier ? " · " + a.leverancier : ""}</span>
+          (a) => `<article class="item"><strong>${a.naam}</strong><span>${a.eenheid} · ${euro(a.prijs)} · ${Number(a.btw ?? 21)}% btw${a.leverancier ? " · " + a.leverancier : ""}</span>
           <button class="btn btn-ghost" data-regel="${a.id}">Op offerte</button></article>`
         )
         .join("")}
@@ -89,7 +90,7 @@ export function viewStam(data) {
 
 export function viewGeld(data) {
   const open = data.facturen.filter((f) => f.status === "open");
-  const somOpen = open.reduce((a, f) => a + f.bedrag, 0);
+  const somOpen = open.reduce((a, f) => a + invoiceTotals(f).gross, 0);
   return `
     <div class="row"><div><p class="kicker">Geld</p><h1>Openstaand, herinnering, termijn.</h1></div>
     <button class="btn btn-ghost" data-act="csv">Export CSV voor de boekhouder</button></div>
@@ -97,7 +98,7 @@ export function viewGeld(data) {
     <div class="list" style="margin-top:16px">
       ${open
         .map(
-          (f) => `<article class="item"><strong>${f.nr} · ${euro(f.bedrag)}</strong><span>${f.titel} · sinds ${f.dag}</span>
+          (f) => `<article class="item"><strong>${f.nr} · ${euro(invoiceTotals(f).gross)}</strong><span>${f.titel} · sinds ${f.dag}</span>
           <div class="actions"><button class="btn" data-herinner="${f.id}">Herinnering</button>
           <button class="btn btn-ghost" data-ubl="${f.id}">E-factuur (UBL)</button></div></article>`
         )
@@ -234,7 +235,7 @@ export function bindKantoor(root, { data, persist, toast }) {
       const a = data.artikelen.find((x) => x.id === btn.dataset.regel);
       const o = data.offertes[0];
       if (!o || !a) return;
-      o.regels.push({ tekst: a.naam, bedrag: a.prijs, btw: Number(a.btw || 21) });
+      o.regels.push({ tekst: a.naam, bedrag: a.prijs, btw: Number(a.btw ?? 21) });
       toast("Op de laatste offerte");
       persist();
     })

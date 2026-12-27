@@ -23,7 +23,7 @@ test.describe('Publieke Vakento calculators', () => {
     await expect(page.locator('#remaining')).toContainText('Nog 3 gratis berekeningen');
     await page.getByRole('button', { name: 'Bereken mijn uurtarief' }).click();
     await expect(page.locator('#hour-form + .result')).toContainText('€\u00a044,00');
-    await expect(page.locator('#remaining')).toContainText('Nog 1 gratis berekening');
+    await expect(page.locator('#remaining')).toContainText('Nog 2 gratis berekeningen');
 
     await page.getByRole('button', { name: 'Bereken offerteprijs' }).click();
     await expect(page.locator('#quote-form + .result')).toContainText('1.790,86');

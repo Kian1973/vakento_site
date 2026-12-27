@@ -20,7 +20,7 @@ test.describe('Schilderwerk en kluscalculator', () => {
     await expect(page.locator('#result')).toBeVisible();
     await expect(page.locator('#sumHours')).toContainText('9 uur');
     await expect(page.locator('#sumPaint')).toContainText('9,78 liter');
-    await expect(page.locator('#remaining')).toContainText('Nog 1 gratis berekening');
+    await expect(page.locator('#remaining')).toContainText('Nog 2 gratis berekeningen');
     await page.getByRole('button',{name:'Bereken mijn klus'}).click();
     await expect(page.locator('#remaining')).toContainText('Nog 1 gratis berekening');
     await page.getByRole('button',{name:'Bereken mijn klus'}).click();

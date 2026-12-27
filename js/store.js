@@ -197,6 +197,20 @@ export function save(data) {
   loadedState.set(data, { key, raw });
 }
 
+// Keep the app's long-lived object usable after a fresh, saved contact update.
+// Never attach an unverified, cross-account or subsequently altered snapshot.
+export function adoptSaved(target, source) {
+  const key = storageKey();
+  const prior = loadedState.get(target);
+  const next = loadedState.get(source);
+  if (!prior || !next || prior.key !== key || next.key !== key ||
+      localStorage.getItem(key) !== next.raw || JSON.stringify(source) !== next.raw) {
+    throw new Error("De administratie kon niet veilig worden ververst. Ververs de pagina.");
+  }
+  Object.assign(target, source);
+  loadedState.set(target, next);
+}
+
 export function euro(n) {
   return new Intl.NumberFormat(window.VakentoI18n?.locale || "nl-NL", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 }

@@ -1,3 +1,4 @@
+import { KOR_TEXT, isKor, documentLines, zeroVatOffer } from "./kor.js?v=kor-sign1";
 import { euro, klant } from "./store.js?v=repair20261227";
 import { api } from "./api.js?v=repair20261227";
 
@@ -73,24 +74,24 @@ function kop(data) {
     </header>`;
 }
 
-function voet(data) {
+function voet(data, kor=false, hideVat=kor) {
   const p = papierVan(data);
   const bits = [
     p.kvk ? "KvK " + p.kvk : "",
-    p.btw ? "btw " + p.btw : "",
+    !hideVat && p.btw ? "btw " + p.btw : "",
     p.iban ? "IBAN " + p.iban : "",
   ].filter(Boolean);
   return `
     <footer class="brief-voet">
-      <p>${esc(p.voet)}</p>
+      <p>${esc(hideVat ? p.voet.replace(/Prijzen excl\. btw\.\s*/gi, "") : p.voet)}</p>
       ${bits.length ? `<p>${esc(bits.join(" · "))}</p>` : ""}
     </footer>`;
 }
 
-function regelsTabel(regels) {
+function regelsTabel(regels, kor=false, hideVat=kor) {
   const normalized = (regels || []).map((r) => {
-    const btwVerlegd = r.btwVerlegd === true || r.btw === "verlegd";
-    const btw = btwVerlegd ? 0 : ([0, 9, 21].includes(Number(r.btw)) ? Number(r.btw) : 21);
+    const btwVerlegd = !kor && (r.btwVerlegd === true || r.btw === "verlegd");
+    const btw = kor || btwVerlegd ? 0 : ([0, 9, 21].includes(Number(r.btw)) ? Number(r.btw) : 21);
     return { ...r, bedrag: Number(r.bedrag || 0), btw, btwVerlegd };
   });
 
@@ -98,8 +99,8 @@ function regelsTabel(regels) {
     .map((r) => {
       const btwLabel = r.btwVerlegd ? "Btw verlegd" : (r.btw + "% btw");
       const details = r.aantal && r.stukprijs != null
-        ? `<br><small>${esc(r.aantal)} ${esc(r.eenheid || "st")} × ${esc(euro(r.stukprijs))} · ${btwLabel}</small>`
-        : `<br><small>${btwLabel}</small>`;
+        ? `<br><small>${esc(r.aantal)} ${esc(r.eenheid || "st")} × ${esc(euro(r.stukprijs))}${hideVat ? "" : " · "+btwLabel}</small>`
+        : hideVat ? "" : `<br><small>${btwLabel}</small>`;
       return `<tr><td>${esc(r.tekst)}${r.extra ? `<br><small>${esc(r.extra)}</small>` : ""}${details}</td><td class="num">${esc(euro(r.bedrag))}</td></tr>`;
     })
     .join("");
@@ -118,13 +119,14 @@ function regelsTabel(regels) {
       <thead><tr><th>Omschrijving</th><th>Bedrag</th></tr></thead>
       <tbody>${rows}</tbody>
       <tfoot>
-        <tr><td>Totaal excl. btw</td><td class="num">${esc(euro(excl))}</td></tr>
+        ${hideVat ? "" : `<tr><td>Totaal excl. btw</td><td class="num">${esc(euro(excl))}</td></tr>`}
         ${btw9Basis ? `<tr><td>btw 9% over ${esc(euro(btw9Basis))}</td><td class="num">${esc(euro(btw9))}</td></tr>` : ""}
         ${btw21Basis ? `<tr><td>btw 21% over ${esc(euro(btw21Basis))}</td><td class="num">${esc(euro(btw21))}</td></tr>` : ""}
         ${verlegdBasis ? `<tr><td>Btw verlegd over ${esc(euro(verlegdBasis))}</td><td class="num">€ 0,00</td></tr>` : ""}
-        <tr class="totaal"><td>Totaal incl. btw</td><td class="num">${esc(euro(totaal))}</td></tr>
+        <tr class="totaal"><td>${hideVat ? "Totaal" : "Totaal incl. btw"}</td><td class="num">${esc(euro(totaal))}</td></tr>
       </tfoot>
     </table>
+    ${kor ? `<p>${KOR_TEXT}</p>` : ""}
     ${verlegdBasis ? `<p style="margin-top:12px"><strong>Btw verlegd</strong> — de btw wordt niet door de leverancier in rekening gebracht.</p>` : ""}`;
 }
 
@@ -161,16 +163,21 @@ button { font: inherit; border: 0; border-radius: 999px; padding: 10px 18px; bac
 }
 `;
 
-function blad(data, binnen) {
+function blad(data, binnen, kor=false, hideVat=kor) {
   return `<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8"><title>Papier</title>
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Outfit:wght@400;600&display=swap" rel="stylesheet">
     <style>${SHEET_CSS}</style></head><body>
     <div class="no-print"><button onclick="print()">Print / pdf</button></div>
-    <article class="sheet">${kop(data)}${binnen}${voet(data)}</article>
+    <article class="sheet">${kop(data)}${binnen}${voet(data, kor, hideVat)}</article>
     </body></html>`;
 }
 
 export function htmlOfferte(data, o) {
+  const ondertekening=o.ondertekening;
+  if(ondertekening?.snapshot?.offer){
+    data=ondertekening.snapshot;
+    o=ondertekening.snapshot.offer;
+  }
   const c = klant(data, o.klant);
   const binnen = `
     <div class="brief-meta">
@@ -185,15 +192,27 @@ export function htmlOfferte(data, o) {
       </div>
     </div>
     ${o.intro ? `<p style="margin:0 0 18px;white-space:pre-line">${esc(o.intro)}</p>` : ""}
-    ${regelsTabel(o.regels)}
+    ${regelsTabel(documentLines(o),isKor(o),isKor(o)||zeroVatOffer(o))}
     ${o.opmerkingen ? `<div style="margin-top:18px"><strong>Opmerkingen en afspraken</strong><p style="white-space:pre-line">${esc(o.opmerkingen)}</p></div>` : ""}
-    ${o.risico ? `<p style="margin-top:18px">${esc(o.risico)}</p>` : ""}`;
-  return blad(data, binnen);
+    ${o.risico ? `<p style="margin-top:18px">${esc(o.risico)}</p>` : ""}
+    <section style="margin-top:24px;break-inside:avoid">
+      <h2 style="font-size:17px">Ondertekening voor akkoord</h2>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:22px">
+      ${["uitvoerder","klant"].map(role=>{
+        const sig=ondertekening?.handtekeningen?.[role];
+        const safeImage=typeof sig?.afbeelding==="string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(sig.afbeelding);
+        return `<div><strong>${role==="klant"?"Klant":"Uitvoerder"}</strong>
+          ${sig && safeImage ? `<div><img alt="Handtekening" style="max-width:100%;height:80px;object-fit:contain" src="${sig.afbeelding}"></div><p>${esc(sig.naam)}<br><small>${esc(new Date(sig.datum).toLocaleString("nl-NL"))} · op locatie geregistreerd</small></p>` : '<p style="margin-top:60px;border-top:1px solid #444">Naam, datum en handtekening</p>'}
+          </div>`;
+      }).join("")}
+      </div>
+    </section>`;
+  return blad(data, binnen, isKor(o), isKor(o)||zeroVatOffer(o));
 }
 
 export function htmlFactuur(data, f) {
   const c = klant(data, f.klant);
-  const regels = (f.regels && f.regels.length) ? f.regels : [{ tekst: f.titel, bedrag: f.bedrag, btw: f.btw ?? 21, btwVerlegd: f.btwVerlegd === true }];
+  const regels = documentLines(f);
   const binnen = `
     <div class="brief-meta">
       <div>
@@ -206,8 +225,8 @@ export function htmlFactuur(data, f) {
         <p><strong>${esc(c?.name)}</strong><br>${esc(c?.plaats || "")}</p>
       </div>
     </div>
-    ${regelsTabel(regels)}`;
-  return blad(data, binnen);
+    ${regelsTabel(regels,isKor(f))}`;
+  return blad(data, binnen, isKor(f));
 }
 
 export function htmlDoc(data, o, soort) {
@@ -225,8 +244,8 @@ export function htmlDoc(data, o, soort) {
         <p><strong>${esc(c?.name)}</strong><br>${esc(c?.plaats || "")}</p>
       </div>
     </div>
-    ${regelsTabel(o.regels)}`;
-  return blad(data, binnen);
+    ${regelsTabel(documentLines(o),isKor(o))}`;
+  return blad(data, binnen, isKor(o));
 }
 
 export function openPapier(html) {

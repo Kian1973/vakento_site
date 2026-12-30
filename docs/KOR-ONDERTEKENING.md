@@ -1,0 +1,14 @@
+# KOR en twee handtekeningen – Vakento
+
+**Status: voorstel op basis van herstelbranch 27 december 2026. Niet automatisch live zetten.**
+
+- Btw-instelling op Offertes/Facturen, gedeeld met Belastingcontrole. De keuze wordt op nieuwe documenten vastgelegd als `btwRegime: "kor"`; dit is geen regulier 0%-tarief. Oude documenten en geïmporteerde administratie worden niet geconverteerd. KOR geldt voor de onderneming; de gebruiker bepaalt de geldige ingangsdatum en moet de keuze wijzigen wanneer de deelname eindigt. Geen automatische beoordeling van het belastingregime. 
+- Bij een offerte met uitsluitend reguliere 0%-regels is de PDF-presentatie vereenvoudigd tot een totaal zonder btw-bedragen. Reguliere 0%-facturen en gemengde/verlegde documenten behouden hun tarief. KOR-documenten bevatten de vrijstellingstekst, geen btw-tarief of -bedrag. UBL gebruikt vrijstellingscategorie E, niet Z; valideren tegen het ontvangende boekhoudpakket vóór productief gebruik.
+- Nieuwe handmatige/AI-offertes, facturen, aanbetalingen, factuur uit klus en periodieke facturen in deze branch gebruiken de KOR-instelling. Bij wijziging van regime tussen offerte en factuur of termijnfactuur is handmatige controle vereist. Controleer eigen voetregels (bijvoorbeeld eigen btw-tekst), AI-voorstellen en eventuele latere VPS-aanpassingen.
+- Uitvoerder en klant tekenen elk op het apparaat van de ondernemer, in willekeurige volgorde, met naam, tekening, toestemming en lokale datum/tijd. Eerste handtekening legt de getoonde offerte en briefpapiergegevens vast. Tweede handtekening zet de offerte op akkoord. De PDF bevat beide handtekeningen; wijziging/verwijdering via de offertekaart wordt geblokkeerd. Opslag is via bestaande accountgebonden Vakento-opslag, niet onafhankelijk verifieerbaar of onveranderbaar aan serverzijde. Maak en bewaar een PDF-kopie.
+- Ondertekening per e-mail op afstand vereist afzonderlijke serverroutes met eigen autorisatie, uitnodiging, identiteit, versie en bewijsopslag; niet in deze wijziging inbegrepen.
+- De werkelijke VPS kan sinds 27 december andere wijzigingen bevatten. Vergelijk broncode vóór uitrol, maak een onafhankelijke back-up van broncode én administratie, behoud de gegevensopslag en de aangepaste factuurregels, voer de regressie- en browsercontroles uit op een testkopie. Pas daarna update en cacheverversing. Geen migratie, overschrijving, reset of wijziging van bestaande administratie uitvoeren.
+
+Belastingdienst: https://www.belastingdienst.nl/wps/wcm/connect/bldcontentnl/belastingdienst/zakelijk/btw/administratie_bijhouden/facturen_maken/factuureisen/aangepaste_regels_facturen/u_maakt_gebruik_van_de_kleineondernemersregeling
+
+Test: `node --test tests/*-unit.test.mjs` (13 geslaagd). Browserregressie toegevoegd voor GitHub Actions; lokale Chromium-installatie ontbreekt, dus de browsertest is hier niet uitgevoerd.

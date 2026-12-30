@@ -1,5 +1,5 @@
 import { euro, klant, klus, person, roster, iso } from "./store.js?v=repair20261227";
-import { invoiceTotals } from "./boekhouder.js?v=repair20261227";
+import { invoiceTotals, ubl } from "./boekhouder.js?v=kor-sign1";
 import { verrijkMetServer } from "./brein.js";
 import { LEVERANCIERS, alleArtikelen } from "./leveranciers.js?v=lev2";
 
@@ -253,7 +253,8 @@ export function bindKantoor(root, { data, persist, toast }) {
   root.querySelectorAll("[data-ubl]")?.forEach((btn) =>
     btn.addEventListener("click", () => {
       const f = data.facturen.find((x) => x.id === btn.dataset.ubl);
-      const xml = `<?xml version="1.0"?><Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"><ID>${f.nr}</ID><IssueDate>${f.dag}</IssueDate><LegalMonetaryTotal><PayableAmount currencyID="EUR">${f.bedrag}</PayableAmount></LegalMonetaryTotal></Invoice>`;
+      if (!f) return;
+      const xml = ubl(data, f);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([xml], { type: "application/xml" }));
       a.download = f.nr + ".xml";

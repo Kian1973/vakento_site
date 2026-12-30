@@ -176,3 +176,49 @@ test('Rompslomp kan lokaal importeren zonder bestaande facturen te wijzigen @ci'
   expect([uploaded,analysed,imported]).toEqual([1,1,1]);
   expect(contactWrites).toEqual([]);
 });
+
+test('KOR-documenten en dubbele ondertekening op locatie @ci', async ({page})=>{
+  await seed(page);
+  await page.goto('/offertes.html');
+  page.on('dialog',d=>d.accept());
+  await page.locator('[data-kor-settings] [name=kor]').check();
+  await page.locator('[data-kor-settings] button').click();
+  const offer=page.locator('[data-offerte-editor]');
+  await offer.locator('[name=titel]').fill('KOR-testofferte');
+  await offer.locator('[name=regel_tekst]').fill('Werk');
+  await offer.locator('[name=regel_prijs_incl]').fill('100');
+  await expect(offer.locator('[data-offer-incl]')).toContainText('100,00');
+  await expect(offer.locator('[name=regel_btw]')).toBeHidden();
+  await offer.locator('button[type=submit]').click();
+  for(const [role,name] of [['uitvoerder','Test uitvoerder'],['klant','Test klant']]){
+    await page.locator('[data-sign-offerte$="|'+role+'"]').click();
+    const dialog=page.locator('dialog[open]');
+    await dialog.locator('[name=naam]').fill(name);
+    const box=await dialog.locator('canvas').boundingBox();
+    await page.mouse.move(box.x+20,box.y+30);
+    await page.mouse.down();
+    await page.mouse.move(box.x+100,box.y+65,{steps:5});
+    await page.mouse.move(box.x+150,box.y+30,{steps:5});
+    await page.mouse.up();
+    await dialog.locator('[name=akkoord]').check();
+    await dialog.locator('button[type=submit]').click();
+    await expect(dialog).toBeHidden();
+    const o=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)).offertes[0],key);
+    expect(o.ondertekening.handtekeningen[role].naam).toBe(name);
+    expect(o.status).toBe(role==='klant'?'akkoord':'wacht op ondertekening');
+    await expect(page.locator('[data-offerte-delete]')).toBeDisabled();
+  }
+  await page.goto('/facturen.html');
+  const invoice=page.locator('[data-factuur-editor]');
+  await invoice.locator('[name=titel]').fill('KOR-aanbetaling');
+  await invoice.locator('[name=bedragBasis]').fill('1000');
+  await invoice.locator('[name=factuurSoort]').selectOption('aanbetaling');
+  await invoice.locator('[name=aanbetalingPercentage]').fill('40');
+  await expect(invoice.locator('[data-aanbetaling-incl]')).toContainText('400,00');
+  await invoice.locator('button[type=submit]').click();
+  const state=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),key);
+  expect(state.facturen[0].btwRegime).toBe('kor');
+  expect(state.facturen[0].bedrag).toBe(400);
+  expect(state.facturen[1].nr).toBe('FAC-880');
+  expect(state.facturen[1].bedrag).toBe(12.34);
+});

@@ -25,7 +25,7 @@ import {
   viewCalc,
   viewTaken,
   bindKantoor,
-} from "./kantoor.js?v=repair20261227";
+} from "./kantoor.js?v=kor-sign1";
 import {
   papierVan,
   previewBrief,
@@ -35,18 +35,21 @@ import {
   htmlFactuur,
   htmlDoc,
   openPapier,
-} from "./papier.js?v=repair20261227";
+} from "./papier.js?v=kor-sign1";
 import { api, me, hasWorkspaceAccess } from "./api.js?v=repair20261227";
 import { viewRompslomp, bindRompslomp, mergeImportedData } from "./rompslomp.js?v=repair20261227b";
 import { viewCloud, mountCloud } from "./cloud.js?v=gallery1";
 import { viewSlim, bindSlim } from "./slim.js?v=1";
 import { viewContacten, bindContacten } from "./contacten.js?v=repair20261227";
-import { viewBoekhoudingPlus, bindBoekhoudingPlus } from "./boekhouding-plus.js?v=repair20261227";
-import { viewBoekhouder, bindBoekhouder } from "./boekhouder.js?v=repair20261227";
+import { viewBoekhoudingPlus, bindBoekhoudingPlus } from "./boekhouding-plus.js?v=kor-sign1";
+import { viewBoekhouder, bindBoekhouder } from "./boekhouder.js?v=kor-sign1";
 import { viewCalculatie, bindCalculatie } from "./calculatie.js?v=1";
-import { viewBelastingcontrole, bindBelastingcontrole } from "./belastingcontrole.js?v=1";
+import { viewBelastingcontrole, bindBelastingcontrole } from "./belastingcontrole.js?v=kor-sign1";
 import { bindBetalingsherinneringen } from "./praktische-tools.js?v=1";
 import { viewRittenFotos, bindRittenFotos } from "./ritten-fotos.js?v=1";
+
+import { KOR_TEXT, isKor, korActive, newDocument, documentLines, zeroVatOffer } from "./kor.js?v=kor-sign1";
+import { hasSignatures, fullySigned, openSigningDialog } from "./offerte-handtekeningen.js?v=kor-sign1";
 
 const $ = (s, r = document) => r.querySelector(s);
 let data = load();
@@ -97,9 +100,10 @@ function persist() {
   } catch (error) {
     window.VakentoHeal?.report?.(error, { kind:"storage-save" });
     alert("Niet opgeslagen: " + error.message);
-    return;
+    return false;
   }
   render();
+  return true;
 }
 
 function huidigVolgendOfferteNummer() {
@@ -490,7 +494,7 @@ function bookMoney(v) {
   return new Intl.NumberFormat(window.VakentoI18n?.locale || "nl-NL", { style: "currency", currency: "EUR" }).format(bookRound(v));
 }
 function invoiceBookCalc(f) {
-  const regels = (f.regels?.length ? f.regels : [{ tekst: f.titel, bedrag: f.bedrag, btw: f.btw ?? 21, btwVerlegd: f.btwVerlegd === true }])
+  const regels = documentLines(f)
     .map(r => {
       const btwVerlegd = r.btwVerlegd === true || r.btw === "verlegd";
       return {
@@ -948,9 +952,10 @@ async function saveReceiptCorrectionToCloud(row) {
 
 
 function offerteEditorRegel(r = {}) {
+  const kor = korActive(data);
   const aantal = Number(r.aantal ?? 1) || 1;
   const btwVerlegd = r.btwVerlegd === true || r.btw === "verlegd";
-  const btw = btwVerlegd ? 0 : ([0, 9, 21].includes(Number(r.btw)) ? Number(r.btw) : 21);
+  const btw = kor || btwVerlegd ? 0 : ([0, 9, 21].includes(Number(r.btw)) ? Number(r.btw) : 21);
   const factor = 1 + btw / 100;
   const eenheid = String(r.eenheid || "st");
   const prijsInvoer = r.prijsInvoer === "excl" ? "excl" : "incl";
@@ -991,13 +996,13 @@ function offerteEditorRegel(r = {}) {
         ${["st","uur","m","m²","m³","set","keer","dag"].map((x) => `<option value="${x}" ${x === eenheid ? "selected" : ""}>${x}</option>`).join("")}
       </select>
     </label>
-    <label>Prijs excl. btw
+    <label ${kor ? 'hidden style="display:none"' : ""}>Prijs excl. btw
       <input name="regel_prijs_excl" type="number" min="0" step="0.01" value="${stukprijsExcl.toFixed(2)}" inputmode="decimal">
     </label>
-    <label class="offer-price-incl">Prijs incl. btw
+    <label class="offer-price-incl">${kor ? "Stukprijs" : "Prijs incl. btw"}
       <input name="regel_prijs_incl" type="number" min="0" step="0.01" value="${stukprijsIncl.toFixed(2)}" inputmode="decimal">
     </label>
-    <label>BTW
+    <label ${kor ? 'hidden style="display:none"' : ""}>BTW
       <select name="regel_btw">
         <option value="21" ${btw === 21 ? "selected" : ""}>21%</option>
         <option value="9" ${btw === 9 ? "selected" : ""}>9%</option>
@@ -1006,9 +1011,9 @@ function offerteEditorRegel(r = {}) {
       </select>
     </label>
     <div class="offer-editor-line-total">
-      <span>Regeltotaal incl.</span>
+      <span>${kor ? "Regeltotaal" : "Regeltotaal incl."}</span>
       <strong data-offer-line-total>${euro(bedragIncl)}</strong>
-      <small data-offer-line-excl>${euro(bedragExcl)} excl.</small>
+      <small data-offer-line-excl ${kor ? 'hidden style="display:none"' : ""}>${euro(bedragExcl)} excl.</small>
     </div>
     <button class="offer-line-remove" type="button" data-offer-remove aria-label="Regel verwijderen">×</button>
   </div>`;
@@ -1017,7 +1022,7 @@ function offerteEditorRegel(r = {}) {
 function offerteRegelsUitEditor(form) {
   return [...form.querySelectorAll("[data-offer-line]")].map((row) => {
     const aantal = Math.max(0, Number(row.querySelector('[name="regel_aantal"]')?.value || 0));
-    const btwKeuze = String(row.querySelector('[name="regel_btw"]')?.value || "21");
+    const btwKeuze = korActive(data) ? "0" : String(row.querySelector('[name="regel_btw"]')?.value || "21");
     const btwVerlegd = btwKeuze === "verlegd";
     const btw = btwVerlegd ? 0 : Number(btwKeuze || 21);
     const factor = 1 + btw / 100;
@@ -1046,6 +1051,7 @@ function viewPapier(vasteSoort = "") {
   const p = papierVan(data);
   const soort = vasteSoort || papierSoort();
   const lossePagina = vasteSoort === "offerte" || vasteSoort === "factuur";
+  const kor = korActive(data);
   return `
     <div class="row"><div>
       <p class="kicker">${soort === "offerte" ? "Offertes" : soort === "factuur" ? "Facturen" : "Administratie"}</p>
@@ -1067,6 +1073,11 @@ function viewPapier(vasteSoort = "") {
       </a>
     </div>` : ""}
 
+    <form class="card stack" data-kor-settings>
+      <label><input type="checkbox" name="kor" ${kor ? "checked" : ""}> Mijn onderneming neemt deel aan de KOR</label>
+      <p class="muted">${kor ? KOR_TEXT : "Na inschakelen worden nieuwe offertes en facturen zonder btw aangemaakt."} Bestaande documenten blijven ongewijzigd. Controleer de ingangsdatum van je deelname.</p>
+      <button class="btn btn-ghost" type="submit">Btw-instelling bewaren</button>
+    </form>
     <div class="grid-2 papier-set">
       <form class="card stack" data-papier>
         <p class="kicker">Eigen briefpapier</p>
@@ -1154,7 +1165,7 @@ function viewPapier(vasteSoort = "") {
         <label>Sneller met Vakento AI
           <textarea name="vraag" rows="2" spellcheck="false" lang="nl" autocapitalize="sentences" placeholder="Bijvoorbeeld: plafond 44 m² spuiten, muren 42 m² schilderen en 3 kozijnen aflakken"></textarea>
         </label>
-        <label>BTW-categorie
+        <label ${kor ? 'hidden style="display:none"' : ""}>BTW-categorie
           <select name="btwCategorie">
             <option value="standaard21">21% standaard</option>
             <option value="schilder9">9% schilderwerk woning ouder dan 2 jaar</option>
@@ -1174,9 +1185,9 @@ function viewPapier(vasteSoort = "") {
 
       <div class="offer-editor-footer">
         <div class="offer-editor-totals" aria-live="polite">
-          <span>Excl. btw <strong data-offer-excl>€ 0,00</strong></span>
-          <span>BTW <strong data-offer-vat>€ 0,00</strong></span>
-          <span class="offer-editor-grand">Incl. btw <strong data-offer-incl>€ 0,00</strong></span>
+          <span ${kor ? 'hidden style="display:none"' : ""}>Excl. btw <strong data-offer-excl>€ 0,00</strong></span>
+          <span ${kor ? 'hidden style="display:none"' : ""}>BTW <strong data-offer-vat>€ 0,00</strong></span>
+          <span class="offer-editor-grand">${kor ? "Totaal" : "Incl. btw"} <strong data-offer-incl>€ 0,00</strong></span>
         </div>
         <div class="actions">
           <button class="btn" type="submit">Opslaan als concept</button>
@@ -1217,14 +1228,14 @@ function viewPapier(vasteSoort = "") {
       </label>
 
       <div class="grid-2">
-        <label>Volledig bedrag excl. btw
+        <label>${kor ? "Volledig bedrag" : "Volledig bedrag excl. btw"}
           <input name="bedragBasis" type="number" min="0" step="0.01" placeholder="0,00" required>
         </label>
-        <label>BTW
+        <label ${kor ? 'hidden style="display:none"' : ""}>BTW
           <select name="btw">
             <option value="21">21%</option>
             <option value="9">9%</option>
-            <option value="0">0%</option>
+            <option value="0" ${kor ? "selected" : ""}>0%</option>
             <option value="verlegd">Btw verlegd</option>
           </select>
         </label>
@@ -1244,10 +1255,10 @@ function viewPapier(vasteSoort = "") {
 
       <div class="card" data-aanbetaling-preview hidden style="padding:14px">
         <div class="row">
-          <span class="muted">Factuurbedrag excl. btw</span>
+          <span class="muted">${kor ? "Factuurbedrag" : "Factuurbedrag excl. btw"}</span>
           <strong data-aanbetaling-excl>€ 0,00</strong>
         </div>
-        <div class="row">
+        <div class="row" ${kor ? 'hidden style="display:none"' : ""}>
           <span class="muted">BTW</span>
           <strong data-aanbetaling-btw>€ 0,00</strong>
         </div>
@@ -1276,7 +1287,9 @@ function viewPapier(vasteSoort = "") {
     <div class="list" style="margin:10px 0 24px">
       ${data.offertes
         .map((o) => {
-          const btw = btwOverzicht(o.regels);
+          const btw = btwOverzicht(documentLines(o));
+          const locked = hasSignatures(o);
+          const hideVat = isKor(o) || zeroVatOffer(o);
           return `<article class="item offer-vat-card">
             <div class="row offer-vat-head">
               <div>
@@ -1284,7 +1297,7 @@ function viewPapier(vasteSoort = "") {
                 <span class="muted">${klant(data, o.klant).name} · ${o.status}</span>
               </div>
               <div class="offer-vat-total">
-                <small>Incl. btw</small>
+                <small>${isKor(o) ? "Totaal · KOR" : hideVat ? "Totaal" : "Incl. btw"}</small>
                 <strong>${euro(btw.incl)}</strong>
               </div>
             </div>
@@ -1296,10 +1309,10 @@ function viewPapier(vasteSoort = "") {
                 return `<div class="offer-vat-line">
                   <div>
                     <strong>${esc(r.tekst || "Regel")}</strong>
-                    <span class="muted">${euro(Number(r.bedrag || 0))} excl. btw</span>
+                    <span class="muted">${euro(Number(r.bedrag || 0))}${hideVat ? "" : " excl. btw"}</span>
                   </div>
-                  <label>BTW
-                    <select data-offerte-btw="${o.id}|${index}">
+                  <label ${isKor(o) ? 'hidden style="display:none"' : ""}>BTW
+                    <select data-offerte-btw="${o.id}|${index}" ${locked || isKor(o) ? "disabled" : ""}>
                       <option value="21" ${tarief === 21 && !btwVerlegd ? "selected" : ""}>21%</option>
                       <option value="9" ${tarief === 9 && !btwVerlegd ? "selected" : ""}>9%</option>
                       <option value="0" ${tarief === 0 && !btwVerlegd ? "selected" : ""}>0%</option>
@@ -1310,7 +1323,7 @@ function viewPapier(vasteSoort = "") {
               }).join("")}
             </div>
 
-            <div class="offer-vat-summary">
+            <div class="offer-vat-summary" ${hideVat ? 'style="display:none"' : ""}>
               ${btw.basis9 ? `<span>9%: ${euro(btw.basis9)} + ${euro(btw.btw9)} btw</span>` : ""}
               ${btw.basis21 ? `<span>21%: ${euro(btw.basis21)} + ${euro(btw.btw21)} btw</span>` : ""}
               ${btw.basis0 ? `<span>0%: ${euro(btw.basis0)}</span>` : ""}
@@ -1319,9 +1332,11 @@ function viewPapier(vasteSoort = "") {
             </div>
 
             <div class="actions">
-              <button class="btn btn-ghost" data-print="offerte|${o.id}">Briefpapier</button>
-              ${o.status !== "akkoord" ? `<button class="btn" data-ok="${o.id}">Zet op akkoord</button>` : `<button class="btn btn-ghost" data-doc="bevestiging|${o.id}">Opdrachtbevestiging</button><button class="btn btn-ghost" data-doc="pakbon|${o.id}">Pakbon</button>`}
-              <button class="btn btn-ghost offer-delete" type="button" data-offerte-delete="${o.id}">Verwijderen</button>
+              <button class="btn btn-ghost" data-print="offerte|${o.id}">Briefpapier / PDF</button>
+              ${isKor(o) ? '<span class="muted">KOR – vrijgesteld</span>' : ""}
+              ${["uitvoerder","klant"].map(role=>o.ondertekening?.handtekeningen?.[role] ? '<span class="ok">'+(role==="klant"?"Klant":"Uitvoerder")+' getekend</span>' : '<button type="button" class="btn btn-ghost" data-sign-offerte="'+esc(o.id)+"|"+role+'">'+(role==="klant"?"Klant":"Uitvoerder")+' ondertekenen</button>').join("")}
+              ${o.status !== "akkoord" ? (locked ? "" : `<button class="btn" data-ok="${o.id}">Handmatig op akkoord</button>`) : `<button class="btn btn-ghost" data-doc="bevestiging|${o.id}">Opdrachtbevestiging</button><button class="btn btn-ghost" data-doc="pakbon|${o.id}">Pakbon</button>`}
+              <button class="btn btn-ghost offer-delete" type="button" data-offerte-delete="${o.id}" ${locked ? "disabled" : ""}>Verwijderen</button>
             </div>
           </article>`;
         })
@@ -1335,7 +1350,7 @@ function viewPapier(vasteSoort = "") {
         .map(
           (f) => {
           const factuurCalc = invoiceBookCalc(f);
-          const btwLabel = factuurCalc.exVerlegd > 0 ? " · Btw verlegd" : "";
+          const btwLabel = isKor(f) ? " · KOR" : factuurCalc.exVerlegd > 0 ? " · Btw verlegd" : "";
           return `<article class="item"><strong>${f.nr}</strong><span>${f.titel} · ${euro(factuurCalc.incl)} · ${f.status}${btwLabel}</span>
           <div class="actions">
             <button class="btn btn-ghost" data-print="factuur|${f.id}">Briefpapier</button>
@@ -1463,6 +1478,7 @@ function viewBrein() {
 function acceptOffer(id) {
   const o = data.offertes.find((x) => x.id === id);
   if (!o) return;
+  if (hasSignatures(o) && !fullySigned(o)) return toast("Wacht op de tweede handtekening.");
   o.status = "akkoord";
   const k = klus(data, o.klus);
   if (k) {
@@ -1474,7 +1490,7 @@ function acceptOffer(id) {
     });
   }
   toast("Op het bord gezet");
-  persist();
+  return persist();
 }
 
 function compress(file) {
@@ -1580,7 +1596,7 @@ function bind(root) {
       if (changedName === "regel_prijs_incl") row.dataset.priceMode = "incl";
 
       const mode = row.dataset.priceMode === "excl" ? "excl" : "incl";
-      const btwKeuze = String(row.querySelector('[name="regel_btw"]')?.value || "21");
+      const btwKeuze = korActive(data) ? "0" : String(row.querySelector('[name="regel_btw"]')?.value || "21");
       const btw = btwKeuze === "verlegd" ? 0 : Number(btwKeuze || 21);
       const factor = 1 + btw / 100;
       const exclInput = row.querySelector('[name="regel_prijs_excl"]');
@@ -1667,6 +1683,7 @@ function bind(root) {
       const oldLabel = btn.textContent;
 
       const regelBtw = (r) => {
+        if (korActive(data)) return 0;
         const tekst = String(r?.tekst || "").toLowerCase();
         if (btwCategorie === "verlegd") return 0;
         if (btwCategorie === "standaard21") return 21;
@@ -1697,7 +1714,7 @@ function bind(root) {
             const serverPrijsIncl = Number(r?.stukprijsInclBtw ?? r?.prijsInclBtw);
             return offerteEditorRegel({
               tekst:r?.tekst || "Arbeid",
-              extra:r?.extra || "Uurtarief € 65,00 inclusief btw",
+              extra:korActive(data) ? "" : (r?.extra || "Uurtarief € 65,00 inclusief btw"),
               aantal,
               eenheid:"uur",
               stukprijsInclBtw:Number.isFinite(serverPrijsIncl) && serverPrijsIncl > 0 ? serverPrijsIncl : 65,
@@ -1787,7 +1804,7 @@ function bind(root) {
         token:"off-" + Math.floor(Math.random()*9000+1000)
       });
 
-      data.offertes.unshift({
+      data.offertes.unshift(newDocument(data,{
         id:"o" + Date.now(),
         nr:volgendeOfferteNummer(),
         klant:klantId,
@@ -1800,8 +1817,8 @@ function bind(root) {
         geldigTot:String(formData.get("geldigTot") || ""),
         intro:String(formData.get("intro") || "").trim(),
         opmerkingen:String(formData.get("opmerkingen") || "").trim(),
-        btwCategorie:String(formData.get("btwCategorie") || "standaard21")
-      });
+        btwCategorie:korActive(data) ? "kor" : String(formData.get("btwCategorie") || "standaard21")
+      }));
 
       toast("Offerte als concept opgeslagen");
       persist();
@@ -1822,7 +1839,7 @@ function bind(root) {
     const percentageRaw = Math.max(1, Math.min(100, Number(formData.get("aanbetalingPercentage") || 30)));
     const percentage = factuurSoort === "aanbetaling" ? percentageRaw : 100;
     const bedrag = Math.round((basisBedrag * percentage / 100) * 100) / 100;
-    const btwKeuze = String(formData.get("btw") || "21");
+    const btwKeuze = korActive(data) ? "0" : String(formData.get("btw") || "21");
     const btwVerlegd = btwKeuze === "verlegd";
     const btwRaw = btwVerlegd ? 0 : Number(btwKeuze);
     const btw = [0, 9, 21].includes(btwRaw) ? btwRaw : 21;
@@ -1836,7 +1853,7 @@ function bind(root) {
       ? `Aanbetaling ${percentage}% · ${titel}`
       : titel;
 
-    data.facturen.unshift({
+    data.facturen.unshift(newDocument(data,{
       id: "f" + Date.now(),
       nr: volgendeFactuurNummer(),
       klant: klantId,
@@ -1849,7 +1866,7 @@ function bind(root) {
       regels: [{ tekst: factuurTitel, bedrag, btw, btwVerlegd }],
       status: "open",
       dag,
-    });
+    }));
 
     toast("Factuur opgeslagen");
     persist();
@@ -1872,7 +1889,7 @@ function bind(root) {
       const basis = Math.max(0, Number(basisEl?.value || 0));
       const pct = isAanbetaling ? Math.max(1, Math.min(100, Number(pctEl?.value || 30))) : 100;
       const excl = Math.round((basis * pct / 100) * 100) / 100;
-      const btwKeuze = String(btwEl?.value || "21");
+      const btwKeuze = korActive(data) ? "0" : String(btwEl?.value || "21");
       const verlegd = btwKeuze === "verlegd";
       const rate = verlegd ? 0 : ([0,9,21].includes(Number(btwKeuze)) ? Number(btwKeuze) : 21);
       const vat = Math.round((excl * rate / 100) * 100) / 100;
@@ -1902,7 +1919,7 @@ function bind(root) {
       const index = Number(indexRaw);
       const offerte = data.offertes.find((o) => o.id === offerteId);
       const regel = offerte?.regels?.[index];
-      if (!regel) return;
+      if (!regel || hasSignatures(offerte) || isKor(offerte)) return;
       const btwKeuze = String(select.value || "21");
       regel.btwVerlegd = btwKeuze === "verlegd";
       regel.btw = regel.btwVerlegd ? 0 : ([0, 9, 21].includes(Number(btwKeuze)) ? Number(btwKeuze) : 21);
@@ -1941,7 +1958,7 @@ function bind(root) {
   root.querySelectorAll("[data-offerte-delete]").forEach((btn) => btn.addEventListener("click", () => {
     const id = String(btn.dataset.offerteDelete || "");
     const offerte = data.offertes.find((o) => String(o.id) === id);
-    if (!offerte) return;
+    if (!offerte || hasSignatures(offerte)) return toast("Een ondertekende offerte kan niet worden verwijderd.");
 
     const nummer = String(offerte.nr || "deze offerte");
     if (!confirm(nummer + " verwijderen? Het offertenummer wordt niet opnieuw gebruikt.")) return;
@@ -1949,6 +1966,33 @@ function bind(root) {
     data.offertes = data.offertes.filter((o) => String(o.id) !== id);
     toast(nummer + " verwijderd. Nummer blijft overgeslagen.");
     persist();
+  }));
+  root.querySelector("form[data-kor-settings]")?.addEventListener("submit", e => {
+    e.preventDefault();
+    const enabled = new FormData(e.currentTarget).get("kor") === "on";
+    if (enabled !== korActive(data) && !confirm("Deze instelling geldt voor nieuwe documenten. Bestaande documenten worden niet gewijzigd. Klopt dit?")) return;
+    data.taxSettings = {...data.taxSettings, kor:enabled};
+    toast("Btw-instelling opgeslagen"); persist();
+  });
+  root.querySelectorAll("[data-sign-offerte]").forEach(btn=>btn.addEventListener("click",()=>{
+    const [id,role]=btn.dataset.signOfferte.split("|");
+    const o=data.offertes.find(x=>String(x.id)===id); if(!o)return;
+    try {
+      openSigningDialog(data,o,role,{
+        preview:snapshot=>openPapier(htmlOfferte(snapshot,snapshot.offer)),
+        onSigned:signed=>{
+          const before={...o}, oldInzet=[...data.inzet], k=klus(data,o.klus), oldStatus=k?.status;
+          Object.assign(o,signed);
+          const saved=fullySigned(o) ? acceptOffer(o.id) : persist();
+          if(!saved){
+            Object.keys(o).forEach(key=>delete o[key]); Object.assign(o,before);
+            data.inzet=oldInzet; if(k)k.status=oldStatus;
+            throw new Error("Ondertekening niet opgeslagen. Ververs en probeer opnieuw.");
+          }
+          if(!fullySigned(o))toast("Handtekening geregistreerd. Wacht op tweede partij.");
+        }
+      });
+    } catch(err){toast(err.message);}
   }));
   root.querySelectorAll("[data-ok]").forEach((btn) => btn.addEventListener("click", () => acceptOffer(btn.dataset.ok)));
   root.querySelector("[data-week='-1']")?.addEventListener("click", () => {
@@ -2020,10 +2064,11 @@ function bind(root) {
     btn.addEventListener("click", () => {
       const k = klus(data, btn.dataset.factuur);
       const offerte = data.offertes.find((o) => o.klus === k.id);
+      if (offerte && isKor(offerte) !== korActive(data)) return toast("Btw-regime gewijzigd sinds de offerte. Maak een nieuwe factuur met het juiste regime.");
       const regels = offerte?.regels?.length
-        ? offerte.regels.map((r) => ({ ...r, btw: [0, 9, 21].includes(Number(r.btw)) ? Number(r.btw) : 21 }))
+        ? documentLines(offerte).map(r=>({...r}))
         : [{ tekst: k.title, bedrag: k.begroot, btw: 21 }];
-      data.facturen.unshift({
+      data.facturen.unshift(newDocument(data,{
         id: "f" + Date.now(),
         nr: volgendeFactuurNummer(),
         klant: k.klant,
@@ -2033,7 +2078,7 @@ function bind(root) {
         regels,
         status: "open",
         dag: iso(new Date()),
-      });
+      }));
       toast("Factuur klaar");
       location.href = "/facturen.html";
       persist();
@@ -2112,6 +2157,7 @@ function bind(root) {
           data.facturen.some(x => x.termijnVan === f.id || x.nr === f.nr + "-T1")) {
         return toast("Deze factuur is al gesplitst of kan niet worden gesplitst.");
       }
+      if (isKor(f) !== korActive(data)) return toast("Btw-regime gewijzigd. Maak de termijnfactuur handmatig met het juiste regime.");
       if (!confirm("Deze actie wijzigt het bestaande openstaande factuurbedrag. Alleen gebruiken voor nog niet verstuurde facturen. Doorgaan?")) return;
       const deel = Math.round(f.bedrag * 0.4 * 100) / 100;
       const factor = f.bedrag > 0 ? deel / f.bedrag : 0;
@@ -2124,6 +2170,7 @@ function bind(root) {
         id: "f" + Date.now(),
         nr: volgendeFactuurNummer(),
         termijnVan: f.id,
+        btwRegime: f.btwRegime,
         factuurSoort: "aanbetaling",
         klant: f.klant,
         klus: f.klus || "",

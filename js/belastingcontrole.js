@@ -1,3 +1,4 @@
+import { documentLines, isKor } from "./kor.js?v=kor-sign1";
 import { euro } from "./store.js?v=repair20261227";
 
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -7,7 +8,7 @@ const VAT_DEADLINES_2026=[
   {q:"Q1 2026",date:"2026-04-30"},{q:"Q2 2026",date:"2026-07-31"},{q:"Q3 2026",date:"2026-10-31"},{q:"Q4 2026",date:"2027-01-31"}
 ];
 
-function linesOf(f){return f.regels?.length?f.regels:[{tekst:f.titel,bedrag:f.bedrag,btw:f.btw??21,btwVerlegd:f.btwVerlegd===true}]}
+function linesOf(f){return documentLines(f)}
 function vatCalc(f){
   return linesOf(f).reduce((a,r)=>{const rev=r.btwVerlegd===true||r.btw==="verlegd";const rate=rev?0:Number(r.btw??21);const base=n(r.bedrag);a.base+=base;if(!rev&&rate===21)a.vat21+=base*.21;if(!rev&&rate===9)a.vat9+=base*.09;if(rev)a.shifted+=base;return a},{base:0,vat21:0,vat9:0,shifted:0});
 }
@@ -35,7 +36,8 @@ function analyse(data){
     if(!f.dag)issues.push({level:"warn",text:`${f.nr||"Factuur"} heeft geen factuurdatum.`});
     linesOf(f).forEach(r=>{const shifted=r.btwVerlegd===true||r.btw==="verlegd";const rate=shifted?0:Number(r.btw??21);if(!shifted&&![0,9,21].includes(rate))issues.push({level:"bad",text:`${f.nr||"Factuur"} bevat een onbekend btw-tarief (${rate}%).`});});
   });
-  if(settings.kor && invoices.some(f=>linesOf(f).some(r=>!(r.btwVerlegd===true||r.btw==="verlegd")&&Number(r.btw??21)>0)))issues.push({level:"bad",text:"KOR staat aan, maar er zijn facturen met berekende btw. Controleer of KOR daadwerkelijk van toepassing is."});
+  if(settings.kor && vat.revenue>20000)issues.push({level:"warn",text:"De geregistreerde jaaromzet is hoger dan € 20.000. Controleer welke omzet meetelt en of je nog onder de KOR valt."});
+  if(settings.kor && invoices.some(f=>!isKor(f)&&linesOf(f).some(r=>!(r.btwVerlegd===true||r.btw==="verlegd")&&Number(r.btw??21)>0)))issues.push({level:"warn",text:"Er zijn ook reguliere facturen. Controleer de KOR-ingangsdatum; oude facturen blijven ongewijzigd."});
   const receipts=(data.bonnen||[]);
   const purchases=(data.inkoop||[]);
   if(purchases.length>receipts.length)issues.push({level:"warn",text:"Er zijn meer inkoopboekingen dan gescande bonnen. Controleer of alle bewijsstukken aanwezig zijn."});
@@ -53,7 +55,7 @@ export function viewBelastingcontrole(data){
       <form class="stack" data-tax-settings>
         <label>Belastingjaar<select name="year"><option value="2026" selected>2026</option></select></label>
         <label class="form-check"><input type="checkbox" name="ibEntrepreneur" ${a.settings.ibEntrepreneur?"checked":""}> Ik ben ondernemer voor de inkomstenbelasting</label>
-        <label class="form-check"><input type="checkbox" name="kor" ${a.settings.kor?"checked":""}> Ik doe mee aan de KOR</label>
+        <label class="form-check"><input type="checkbox" name="kor" ${a.settings.kor?"checked":""}> Ik doe mee aan de KOR (voor nieuwe offertes en facturen)</label>
         <button class="btn" type="submit">Instellingen bewaren</button>
       </form>
     </section>
@@ -85,6 +87,6 @@ export function viewBelastingcontrole(data){
 
 export function bindBelastingcontrole(root,{data,persist,toast}){
   root.querySelector("[data-tax-settings]")?.addEventListener("submit",e=>{
-    e.preventDefault();const f=new FormData(e.currentTarget);data.taxSettings={year:Number(f.get("year")||2026),ibEntrepreneur:f.get("ibEntrepreneur")==="on",kor:f.get("kor")==="on"};toast("Belastinginstellingen opgeslagen");persist();
+    e.preventDefault();const f=new FormData(e.currentTarget);data.taxSettings={...data.taxSettings,year:Number(f.get("year")||2026),ibEntrepreneur:f.get("ibEntrepreneur")==="on",kor:f.get("kor")==="on"};toast("Belastinginstellingen opgeslagen");persist();
   });
 }

@@ -1,3 +1,4 @@
+import { documentLines, isKor, KOR_TEXT } from "./kor.js?v=kor-sign1";
 import { euro, klant } from './store.js?v=repair20261227';
 
 const RGS_VERSION = '3.8';
@@ -47,7 +48,7 @@ function downloadBlob(blob,name){
 
 function yearOf(data){ data.boekhouder ||= {}; return Number(data.boekhouder.year || new Date().getFullYear()); }
 function linesOf(f){
-  const rows=f.regels?.length ? f.regels : [{tekst:f.titel,bedrag:f.bedrag,btw:f.btw ?? 21,btwVerlegd:f.btwVerlegd===true}];
+  const rows=documentLines(f);
   return rows.map((r,i)=>{const shifted=r.btwVerlegd===true||r.btw==='verlegd';return {id:i+1,text:String(r.tekst||f.titel||'Werkzaamheden'),net:round(r.bedrag),vat:shifted?0:([0,9,21].includes(Number(r.btw))?Number(r.btw):21),shifted};});
 }
 export function invoiceTotals(f){
@@ -110,8 +111,8 @@ function rgsMap(){
   return [['Rekening','RGS-code','Omschrijving','RGS-versie'],...[...seen.values()].sort((a,b)=>String(a.account).localeCompare(String(b.account))).map(x=>[x.account,x.code,x.name,RGS_VERSION])];
 }
 function sales(data,year){
-  const rows=[['Datum','Factuurnummer','Klant','Omschrijving','Totaal excl','BTW','Totaal incl','Status','Betaald op']];
-  (data.facturen||[]).filter(f=>String(f.dag||'').startsWith(String(year))).forEach(f=>{ const t=invoiceTotals(f); rows.push([f.dag||'',f.nr||'',klant(data,f.klant)?.name||'',f.titel||'',t.net,t.vat,t.gross,f.status||'',f.betaaldOp||'']); });
+  const rows=[['Datum','Factuurnummer','Klant','Omschrijving','Totaal excl','BTW','Totaal incl','Status','Betaald op','Btw-regime']];
+  (data.facturen||[]).filter(f=>String(f.dag||'').startsWith(String(year))).forEach(f=>{ const t=invoiceTotals(f); rows.push([f.dag||'',f.nr||'',klant(data,f.klant)?.name||'',f.titel||'',t.net,t.vat,t.gross,f.status||'',f.betaaldOp||'',isKor(f)?'KOR – vrijgesteld':'normaal']); });
   return rows;
 }
 function purchases(data,year){
@@ -131,7 +132,7 @@ function audits(data,year){ const rows=[['Tijdstip','Actie','Detail']]; (data.au
 export function ubl(data,f){
   const p=data.papier||{}, c=klant(data,f.klant)||{}, t=invoiceTotals(f), seller=data.firm||'Vakento gebruiker';
   const issue=f.dag||new Date().toISOString().slice(0,10), due=new Date(issue+'T12:00:00'); due.setDate(due.getDate()+30);
-  const tax={}; t.lines.forEach(l=>{ const category=l.shifted?'AE':l.vat===0?'Z':'S'; const key=category+'-'+l.vat; tax[key] ||= {category,rate:l.vat,net:0,vat:0}; tax[key].net=round(tax[key].net+l.net); }); Object.values(tax).forEach(x=>x.vat=round(x.net*x.rate/100));
+  const tax={}; t.lines.forEach(l=>{ const category=isKor(f)?'E':l.shifted?'AE':l.vat===0?'Z':'S'; const key=category+'-'+l.vat; tax[key] ||= {category,rate:l.vat,net:0,vat:0}; tax[key].net=round(tax[key].net+l.net); }); Object.values(tax).forEach(x=>x.vat=round(x.net*x.rate/100));
   let s="<?xml version='1.0' encoding='UTF-8'?><Invoice xmlns='urn:oasis:names:specification:ubl:schema:xsd:Invoice-2' xmlns:cac='urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2' xmlns:cbc='urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2'>";
   s+='<cbc:UBLVersionID>2.1</cbc:UBLVersionID><cbc:ID>'+xml(f.nr||f.id)+'</cbc:ID><cbc:IssueDate>'+xml(issue)+'</cbc:IssueDate><cbc:DueDate>'+due.toISOString().slice(0,10)+'</cbc:DueDate><cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>';
   s+='<cac:AccountingSupplierParty><cac:Party><cac:PartyName><cbc:Name>'+xml(seller)+'</cbc:Name></cac:PartyName>';
@@ -142,9 +143,9 @@ export function ubl(data,f){
   s+='<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>'+xml(c.name||c.naam||'Klant')+'</cbc:Name></cac:PartyName><cac:PostalAddress>'+(c.adres?'<cbc:StreetName>'+xml(c.adres)+'</cbc:StreetName>':'')+(c.postcode?'<cbc:PostalZone>'+xml(c.postcode)+'</cbc:PostalZone>':'')+(c.plaats?'<cbc:CityName>'+xml(c.plaats)+'</cbc:CityName>':'')+'<cac:Country><cbc:IdentificationCode>'+xml(c.land||'NL')+'</cbc:IdentificationCode></cac:Country></cac:PostalAddress><cac:PartyLegalEntity><cbc:RegistrationName>'+xml(c.name||c.naam||'Klant')+'</cbc:RegistrationName></cac:PartyLegalEntity></cac:Party></cac:AccountingCustomerParty>';
   if(p.iban) s+='<cac:PaymentMeans><cbc:PaymentMeansCode>30</cbc:PaymentMeansCode><cbc:PaymentID>'+xml(f.nr||f.id)+'</cbc:PaymentID><cac:PayeeFinancialAccount><cbc:ID>'+xml(p.iban)+'</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans>';
   s+='<cac:TaxTotal><cbc:TaxAmount currencyID="EUR">'+t.vat.toFixed(2)+'</cbc:TaxAmount>';
-  Object.values(tax).forEach(x=>{ s+='<cac:TaxSubtotal><cbc:TaxableAmount currencyID="EUR">'+x.net.toFixed(2)+'</cbc:TaxableAmount><cbc:TaxAmount currencyID="EUR">'+x.vat.toFixed(2)+'</cbc:TaxAmount><cac:TaxCategory><cbc:ID>'+x.category+'</cbc:ID><cbc:Percent>'+x.rate.toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal>'; });
+  Object.values(tax).forEach(x=>{ s+='<cac:TaxSubtotal><cbc:TaxableAmount currencyID="EUR">'+x.net.toFixed(2)+'</cbc:TaxableAmount><cbc:TaxAmount currencyID="EUR">'+x.vat.toFixed(2)+'</cbc:TaxAmount><cac:TaxCategory><cbc:ID>'+x.category+'</cbc:ID><cbc:Percent>'+x.rate.toFixed(2)+'</cbc:Percent>'+(x.category==='E'?'<cbc:TaxExemptionReason>'+xml(KOR_TEXT)+'</cbc:TaxExemptionReason>':'')+'<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal>'; });
   s+='</cac:TaxTotal><cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="EUR">'+t.net.toFixed(2)+'</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="EUR">'+t.net.toFixed(2)+'</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="EUR">'+t.gross.toFixed(2)+'</cbc:TaxInclusiveAmount><cbc:PayableAmount currencyID="EUR">'+t.gross.toFixed(2)+'</cbc:PayableAmount></cac:LegalMonetaryTotal>';
-  t.lines.forEach(l=>{ s+='<cac:InvoiceLine><cbc:ID>'+l.id+'</cbc:ID><cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:LineExtensionAmount><cac:Item><cbc:Name>'+xml(l.text)+'</cbc:Name><cac:ClassifiedTaxCategory><cbc:ID>'+(l.shifted?'AE':l.vat===0?'Z':'S')+'</cbc:ID><cbc:Percent>'+l.vat.toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:PriceAmount><cbc:BaseQuantity unitCode="C62">1</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>'; });
+  t.lines.forEach(l=>{ s+='<cac:InvoiceLine><cbc:ID>'+l.id+'</cbc:ID><cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:LineExtensionAmount><cac:Item><cbc:Name>'+xml(l.text)+'</cbc:Name><cac:ClassifiedTaxCategory><cbc:ID>'+(isKor(f)?'E':l.shifted?'AE':l.vat===0?'Z':'S')+'</cbc:ID><cbc:Percent>'+l.vat.toFixed(2)+'</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount currencyID="EUR">'+l.net.toFixed(2)+'</cbc:PriceAmount><cbc:BaseQuantity unitCode="C62">1</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>'; });
   return s+'</Invoice>';
 }
 

@@ -1,3 +1,4 @@
+import { documentLines, newDocument, korActive } from "./kor.js?v=kor-sign1";
 import { euro, klant, iso } from "./store.js?v=repair20261227";
 
 const n = (v) => {
@@ -9,7 +10,7 @@ const esc = (v) => String(v ?? "")
   .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 
 export function invoiceCalc(f) {
-  const rows = (f.regels?.length ? f.regels : [{ bedrag:f.bedrag, btw:f.btw ?? 21, btwVerlegd:f.btwVerlegd === true }])
+  const rows = documentLines(f)
     .map(r => ({ amount:n(r.bedrag), vat:r.btwVerlegd === true || r.btw === "verlegd" ? 0 : ([0,9,21].includes(Number(r.btw)) ? Number(r.btw) : 21) }));
   const ex = round(rows.reduce((s,r)=>s+r.amount,0));
   const vat = round([9,21].reduce((s,rate)=>s+round(rows.filter(r=>r.vat===rate).reduce((a,r)=>a+r.amount,0)*rate/100),0));
@@ -318,7 +319,7 @@ export function bindBoekhoudingPlus(root,{data,persist,toast}) {
   root.querySelector("[data-recurring-form]")?.addEventListener("submit",e=>{
     e.preventDefault(); const f=new FormData(e.currentTarget);
     data.periodiekeFacturen ||= [];
-    data.periodiekeFacturen.push({id:"rec-"+Date.now(),customer:String(f.get("customer")),title:String(f.get("title")||"").trim(),amount:n(f.get("amount")),vat:Number(f.get("vat")||21),frequency:String(f.get("frequency")||"month"),next:String(f.get("next")||""),active:true});
+    data.periodiekeFacturen.push({id:"rec-"+Date.now(),customer:String(f.get("customer")),title:String(f.get("title")||"").trim(),amount:n(f.get("amount")),vat:Number(f.get("vat")??21),frequency:String(f.get("frequency")||"month"),next:String(f.get("next")||""),active:true});
     audit(data,"Periodieke factuur toegevoegd",String(f.get("title")||"")); toast("Periodieke factuur opgeslagen"); persist();
   });
   root.querySelectorAll("[data-recurring-delete]").forEach(b=>b.addEventListener("click",()=>{
@@ -328,9 +329,10 @@ export function bindBoekhoudingPlus(root,{data,persist,toast}) {
   }));
   root.querySelectorAll("[data-recurring-generate]").forEach(b=>b.addEventListener("click",()=>{
     const r=(data.periodiekeFacturen||[]).find(x=>x.id===b.dataset.recurringGenerate); if(!r)return;
-    const nr="FAC-"+(880+(data.facturen||[]).length);
+    const next=Math.max(880,Number(data.nextFactuurNummer||0),...(data.facturen||[]).map(f=>(Number(String(f.nr||"").match(/\d+$/)?.[0])||879)+1));
+    const nr="FAC-"+next; data.nextFactuurNummer=next+1;
     data.facturen ||= [];
-    data.facturen.unshift({id:"f"+Date.now(),nr,klant:r.customer,titel:r.title,bedrag:n(r.amount),regels:[{tekst:r.title,bedrag:n(r.amount),btw:Number(r.vat||21)}],status:"open",dag:iso(new Date()),periodiek:r.id});
+    data.facturen.unshift(newDocument(data,{id:"f"+Date.now(),nr,klant:r.customer,titel:r.title,bedrag:n(r.amount),regels:[{tekst:r.title,bedrag:n(r.amount),btw:Number(r.vat??21)}],status:"open",dag:iso(new Date()),periodiek:r.id}));
     r.next=nextDate(r.next||iso(new Date()),r.frequency);
     audit(data,"Periodieke factuur aangemaakt",nr+" · "+r.title); toast("Factuur "+nr+" aangemaakt"); persist();
   }));
